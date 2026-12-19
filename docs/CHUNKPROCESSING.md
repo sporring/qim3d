@@ -1,10 +1,19 @@
 # Experimental filter backend contract
 
-Reviewed on 19 December 2026. All three trees started clean. The pins are
-qim3d 1.7.0 `6bebbc454d45f562ebd219231e6bccadf95a6c1c` on
-`chunkProcessingBackend`, ChunkProcessing `639aeebe388c25ec0ba3de93bf9c6280362d7a36`
+Rechecked on 19 December 2026 with
+qim3d 1.7.0 `8a6a44dbf3a7f7505dae52de5ab2f3d3bf3d1de7` on
+`chunkProcessingBackend`, ChunkProcessing `d34fbddef131b262ee31252154c87be8b42028eb`
 on `main` and StackProcessing `597b5a66010c9bdd5abf0784d4d67d7f027ea151` on
-`chunkProcessingBackend`. Use the adapter and binary from the same pin.
+`chunkProcessingBackend`. At build time the only local edit in
+ChunkProcessing was to README.md.
+Use the adapter and binary from the same pin.
+
+The Python adapter, C header and FFI crate are unchanged since `639aeeb`.
+The new Rust loops choose the threshold comparison once per slice and
+reduce maximum across neighboring rows before filtering X in the destination.
+Exercise naturally aligned offset inputs, strict equality, extreme levels
+and widths around vector boundaries through the public filters. Require
+canonical mask bytes, exact SciPy maxima and unchanged input guards.
 
 ## Selection and failure policy
 

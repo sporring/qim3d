@@ -46,6 +46,30 @@ def test_threshold_pointers(native, shape):
     np.testing.assert_array_equal(a, before)
 
 
+@pytest.mark.parametrize("width", [7, 8, 9, 63, 64, 65])
+def test_offset_input_and_vector_tails(native, width):
+    # One UInt16 past the allocation start, with a different row alignment
+    # on each successive odd-width row. Include equality in the last lane.
+    storage = np.random.default_rng(42).integers(
+        65536, size=3 * 5 * width + 2, dtype=np.uint16
+    )
+    a = storage[1:-1].reshape(3, 5, width)
+    a[0, 0, :4] = [0, 32767, 32768, 65535]
+    a[-1, -1, -1] = 32767
+    before = storage.copy()
+    a.flags.writeable = False
+    for level in (0, 32767, 65535):
+        mask = filters.Threshold(level)(a)
+        assert mask.dtype == np.bool_
+        np.testing.assert_array_equal(
+            mask.view(np.uint8), (a > level).astype(np.uint8), strict=True
+        )
+    np.testing.assert_array_equal(
+        filters.maximum(a, 3), ndimage.maximum_filter(a, 3), strict=True
+    )
+    np.testing.assert_array_equal(storage, before)
+
+
 @pytest.mark.parametrize(
     "shape", [(1, 1, 1), (1, 5, 7), (3, 1, 5), (7, 5, 1), (7, 9, 13)]
 )

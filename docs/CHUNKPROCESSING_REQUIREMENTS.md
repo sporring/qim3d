@@ -1,6 +1,6 @@
 # Requests for the ChunkProcessing development thread
 
-The qim3d experiment uses ChunkProcessing `639aeeb`, ABI v1. The existing
+The qim3d experiment uses ChunkProcessing `d34fbdd`, ABI v1. The existing
 Python probe suffices for strict UInt16 threshold and centered 3D UInt16
 maximum. The signatures below are proposed Python interfaces for the
 independent library. Keep the existing .NET entry points, window model,
@@ -41,8 +41,8 @@ Centered size three, origin zero, half-sample reflection. Match
 dense metadata, O(number of local owners) slab descriptors. Preserve the
 plane ABI for .NET. Reuse its active-length and status rules if extending C.
 
-**Acceptance.** Compare one call with the current Z calls on the five
-shapes in the results, each with a preallocated output. Record time, native
+**Acceptance.** Compare one call with the current Z calls on the five main
+shapes and the 512×16×16 case, each with a preallocated output. Record time, native
 call count, copied bytes and RSS. Run maximum.json, singleton XYZ, gaps,
 reordered slabs, short final blocks and impulses on each side of every
 split. Check pointer reuse while sliding by one plane. At fixed block depth
@@ -51,8 +51,10 @@ and concurrency, retained live bytes must plateau as stream depth grows.
 ## P0 · A separately installable Python binding
 
 Provide `chunkprocessing.threshold_u16_into(src, level, out)` and the dense
-maximum above, plus an explicit capability/version check, e.g.
-`supports(operation: str) -> bool`. Preserve the existing threshold contract
+maximum above. Follow the matching-build contract in ChunkProcessing
+`spec/bindings.md`. Verify required symbols when testing each packaged
+wrapper and library pair and keep the ABI guard at load time. Preserve
+the existing threshold contract
 for ranks 1–4 including empties, Python int levels 0–65535 and strictly
 greater comparison. Require same-shape one-byte NumPy bool output. Pass its
 actual address as bytes and write only 0 or 1. Keep the Rust comparison
