@@ -11,6 +11,8 @@ import numpy as np
 from scipy import ndimage
 from skimage import morphology
 
+from . import _chunkprocessing
+
 _logger = logging.getLogger(__name__)
 
 
@@ -57,6 +59,9 @@ class Threshold(FilterBase):
         super().__init__(*args, **kwargs)
 
     def __call__(self, input: np.ndarray):
+        result = _chunkprocessing.threshold(input, self.threshold)
+        if result is not NotImplemented:
+            return result
         return input > self.threshold
 
 
@@ -597,6 +602,10 @@ def maximum(
     if size is None:
         if footprint is None:
             raise RuntimeError("no footprint or filter size provided")
+
+    result = _chunkprocessing.maximum(volume, size, footprint, dask, kwargs)
+    if result is not NotImplemented:
+        return result
 
     if dask:
         if not isinstance(volume, da.Array):
