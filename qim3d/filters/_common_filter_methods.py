@@ -429,8 +429,8 @@ def gaussian(
     Applies a Gaussian blur to smooth a 2D image or 3D volume.
 
     For compatible 2D and 3D inputs, qim3d prefers ChunkProcessing when
-    available. Its Gaussian filter uses reflected boundaries and
-    filters in Z, Y, X order. Fused arithmetic can change integer values
+    available. It uses Z, Y, X order and reflects edges by default.
+    A single nearest, constant, mirror or wrap mode is also supported. Fused arithmetic can change integer values
     slightly compared with SciPy, especially near a threshold.
 
     Other calls use `scipy.ndimage.gaussian_filter` or, with `dask=True`,
@@ -475,6 +475,10 @@ def sobel(vol: np.ndarray, dask: bool = False):
     """
     Computes the magnitude of the intensity gradient using the Sobel operator to detect edges.
 
+    ChunkProcessing uses reflected boundaries and unnormalized smoothing
+    for Float32 and Float64. This preserves the scale of qim3d gradients
+    even when a zero-exterior variant would cost less at the edges.
+
     This function approximates the gradient of the image intensity function. It applies the Sobel filter along each axis independently (Gx, Gy, Gz) and computes the Euclidean magnitude (sqrt(Gx^2 + Gy^2 + Gz^2)). High values in the output correspond to regions with sharp intensity changes, effectively highlighting boundaries and edges within the volume.
 
     Args:
@@ -502,8 +506,9 @@ def sobel(vol: np.ndarray, dask: bool = False):
         ![sobel-filter-after](../../assets/screenshots/pipeline_middlestep.png)
 
     """
-    if _chunkprocessing.backend() == "require":
-        raise NotImplementedError("Unsupported ChunkProcessing request for sobel")
+    result = _chunkprocessing.sobel(vol, dask)
+    if result is not NotImplemented:
+        return result
 
     from scipy import ndimage
 
@@ -599,6 +604,9 @@ def maximum(
     """
     Applies a maximum filter (grayscale dilation) to the input volume.
 
+    qim3d keeps reflected edges by default. For large dense rectangles
+    automatic selection prefers SciPy's separable implementation.
+
     This operation replaces the value of each voxel with the maximum value found within its defined neighborhood. It results in the expansion (dilation) of bright regions and the erosion of dark regions. It is commonly used for finding local peaks, reducing salt noise (dark spots in bright regions), or as the first step in morphological gradients.
 
     Args:
@@ -657,6 +665,9 @@ def minimum(
     """
     Applies a minimum filter (grayscale erosion) to the input volume.
 
+    qim3d keeps reflected edges by default. For large dense rectangles
+    automatic selection prefers SciPy's separable implementation.
+
     This operation replaces the value of each voxel with the minimum value found within its defined neighborhood. It results in the erosion of bright regions and the expansion (dilation) of dark regions. It is commonly used to remove salt noise (isolated bright pixels), darken the overall image, or separate touching objects in bright foregrounds.
 
     Args:
@@ -707,14 +718,15 @@ def tophat(volume: np.ndarray, dask: bool = False, **kwargs):
     """
     Applies a morphological opening (or closing) to estimate the background or smooth features.
 
-    Despite the name, this function uses the Top-Hat transform intermediate to perform a Morphological Opening (for dark backgrounds) or Closing (for bright backgrounds).
+    This returns the estimated background. For integer volumes the native
+    path computes it directly with a reflected ball opening or closing.
 
     * **Dark Background** (Bright Objects): Performs an Opening. This removes bright features smaller than the `radius` (e.g., noise, small particles), effectively estimating the underlying background intensity.
     * **Bright Background** (Dark Objects): Performs a Closing. This fills in dark features smaller than the `radius`, estimating the background in inverted contrast.
 
     Args:
         volume (np.ndarray): The input image or volume.
-        dask (bool, optional): Not currently supported for this filter; defaults to SciPy implementation.
+        dask (bool, optional): If requested, this filter still uses the eager scikit-image implementation.
         **kwargs (Any):
             * **radius** (float): The radius of the ball-shaped structuring element. Features smaller than this size will be removed/smoothed. Defaults to 3.
             * **background** (str): The brightness of the background relative to the objects.
@@ -742,6 +754,10 @@ def tophat(volume: np.ndarray, dask: bool = False, **kwargs):
 
     radius = kwargs["radius"] if "radius" in kwargs else 3
     background = kwargs["background"] if "background" in kwargs else "dark"
+
+    result = _chunkprocessing.tophat(volume, radius, background, dask)
+    if result is not NotImplemented:
+        return result
 
     if dask:
         _logger.info("Dask not supported for tophat filter, switching to scikit-image.")

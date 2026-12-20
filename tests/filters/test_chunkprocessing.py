@@ -149,12 +149,9 @@ def test_layouts(fallback, volume, tmp_path):
 @pytest.mark.parametrize(
     "options",
     [
-        {"size": 2},
-        {"size": (3, 3, 3)},
-        {"size": 3, "mode": "wrap"},
-        {"size": 3, "origin": 1},
         {"size": 3, "axes": (0, 2)},
-        {"footprint": np.eye(3, dtype=bool)[None]},
+        {"size": 3, "mode": "grid-wrap"},
+        {"footprint": np.eye(3, dtype=np.uint8)[None]},
         {"size": 3, "output": np.float32},
     ],
 )
@@ -281,7 +278,7 @@ def test_float_promotion_and_special_values(monkeypatch):
         filters.gaussian(np.full((3, 5), np.finfo(np.float64).max), 1)
 
 
-def test_sobel_reference_only(volume, monkeypatch):
+def test_integer_sobel_reference_only(volume, monkeypatch):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     expected = np.sqrt(sum(ndimage.sobel(volume, i) ** 2 for i in range(3)))
     np.testing.assert_array_equal(filters.Sobel()(volume), expected)
@@ -320,7 +317,7 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
         volume.astype(volume.dtype.newbyteorder("S")),
     ):
         np.testing.assert_array_equal(fn(a, 3), reference(a, 3), strict=True)
-    for options in (dict(mode="nearest"), dict(output=np.float64)):
+    for options in (dict(mode="grid-wrap"), dict(output=np.float64)):
         np.testing.assert_array_equal(
             fn(volume, 3, **options), reference(volume, 3, **options), strict=True
         )
@@ -331,7 +328,8 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
             fn(volume)
         with pytest.raises(ValueError):
             getattr(filters, name.title())()
-        np.testing.assert_array_equal(fn(volume, 2), reference(volume, 2), strict=True)
+        with pytest.raises(ValueError):
+            fn(volume, 2, origin=1)
     a = volume.copy()
     expected = reference(a, 3)
     assert fn(a, 3, output=a) is a
@@ -345,8 +343,7 @@ def test_gaussian_options(fallback, volume):
     for options in (
         dict(order=1),
         dict(axes=(2, 0)),
-        dict(truncate=2),
-        dict(mode="constant"),
+        dict(mode="constant", cval=-1),
     ):
         np.testing.assert_array_equal(
             filters.gaussian(volume, 1, **options),
@@ -364,12 +361,129 @@ def test_gaussian_options(fallback, volume):
 
 def test_median_constant_fallback(fallback, volume):
     for src, options in (
-        (volume[:1], {"cval": 0}),
-        (volume[:1, :1], {}),
-        (volume, {"cval": 7}),
+        (volume[:1], {"cval": -1}),
+        (volume[:1, :1], {"cval": 1.5}),
+        (volume, {"cval": 65536}),
     ):
         np.testing.assert_array_equal(
             filters.median(src, 3, mode="constant", **options),
             ndimage.median_filter(src, 3, mode="constant", **options),
             strict=True,
         )
+
+
+def test_plan_fallback_and_validation(monkeypatch, volume):
+    from qim3d import morphology
+
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with pytest.warns(UserWarning, match="ignoring size"):
+        filters.median(volume, 2, footprint=np.ones((3, 3, 3), bool))
+    with pytest.raises(ValueError):
+        filters.minimum(volume, 3, origin=2)
+    with pytest.raises(RuntimeError):
+        filters.maximum(volume, (2, 3))
+    with pytest.raises(RuntimeError):
+        filters.median(volume, footprint=np.ones((3, 3), bool))
+    with pytest.raises(ValueError, match="Unknown method"):
+        morphology.dilate(volume, 3, method="unknown")
+    with pytest.raises(AssertionError, match="three-dimensional"):
+        morphology.opening(volume[0], 3)
+    with pytest.raises(ValueError):
+        morphology.erode(volume, (2, 3))
+    with pytest.raises(TypeError):
+        filters.tophat(volume.astype(float), background="bright")
+    with pytest.raises(TypeError):
+        filters.tophat(volume > 10)
+    expected = ndimage.grey_opening(volume, size=3, output=np.float64)
+    np.testing.assert_array_equal(
+        morphology.opening(volume, 3, output=np.float64), expected, strict=True
+    )
+    with pytest.raises(TypeError):
+        morphology.closing(volume, 3, unsupported=True)
+    orig = volume.copy()
+    ndimage.grey_opening(orig, size=3, output=orig)
+    assert morphology.opening(volume, 3, output=volume) is volume
+    np.testing.assert_array_equal(volume, orig)
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError):
+        morphology.opening(volume, 3, output=volume)
+
+
+def test_auto_dense_and_subclass_fallback(fallback, volume):
+    from qim3d import morphology
+
+    np.testing.assert_array_equal(
+        filters.maximum(volume, 6), ndimage.maximum_filter(volume, 6)
+    )
+    np.testing.assert_array_equal(
+        morphology.opening(volume, 7), ndimage.grey_opening(volume, size=7)
+    )
+    np.testing.assert_array_equal(
+        morphology.erode(volume.view(np.recarray), 2),
+        ndimage.grey_erosion(volume, size=2),
+    )
+
+
+def test_legacy_adapter_fallback(monkeypatch, volume):
+    from qim3d.filters import _chunkprocessing
+
+    # An older matched pair can still run the original reflected subset.
+    adapter = SimpleNamespace(gaussian_zyx_into=lambda *a, **k: pytest.fail("mode"))
+    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (adapter, object()))
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    np.testing.assert_array_equal(
+        filters.gaussian(volume, 1, mode="wrap"),
+        ndimage.gaussian_filter(volume, 1, mode="wrap"),
+    )
+    np.testing.assert_array_equal(
+        filters.median(volume, 2), ndimage.median_filter(volume, 2)
+    )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError):
+        filters.median(volume, 2)
+
+
+def test_negative_zero_exterior(fallback):
+    a = np.zeros((2, 2, 3), dtype=np.float32)
+    for name in ("median", "minimum", "maximum"):
+        for size, cval in ((2, -1e-80), (2, -0.0), (3, -0.0)):
+            kw = dict(mode="constant", cval=cval)
+            ref = getattr(ndimage, name + "_filter")(a, size, **kw)
+            out = getattr(filters, name)(a, size, **kw)
+            assert out.tobytes() == ref.tobytes()
+
+
+def test_expanded_options_without_library(monkeypatch, volume):
+    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    for opts in (
+        {"size": 2},
+        {"size": (3, 3, 3)},
+        {"size": 3, "mode": "wrap"},
+        {"size": 3, "origin": 1},
+        {"footprint": np.eye(3, dtype=bool)[None]},
+    ):
+        np.testing.assert_array_equal(
+            filters.Maximum(**opts)(volume),
+            ndimage.maximum_filter(volume, **opts),
+            strict=True,
+        )
+    for name in ("minimum", "median", "gaussian"):
+        fn = getattr(filters, name)
+        ref = getattr(ndimage, name + "_filter")
+        np.testing.assert_array_equal(
+            fn(volume, 2, mode="nearest"), ref(volume, 2, mode="nearest"), strict=True
+        )
+    for a in (volume[:1], volume[:1, :1], volume):
+        for cval in (0, 7):
+            options = dict(mode="constant", cval=cval)
+            np.testing.assert_array_equal(
+                filters.median(a, 3, **options),
+                ndimage.median_filter(a, 3, **options),
+                strict=True,
+            )
+    np.testing.assert_array_equal(
+        filters.gaussian(volume, 1, truncate=2, mode="constant"),
+        ndimage.gaussian_filter(volume, 1, truncate=2, mode="constant"),
+        strict=True,
+    )

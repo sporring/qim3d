@@ -106,6 +106,19 @@ def test_maximum_borrows_volume(native, shape):
 def test_shared_fixtures(native):
     adapter, _ = native
     fixtures = Path(adapter.__file__).resolve().parents[2] / "tests" / "fixtures"
+    case = json.loads((fixtures / "array-filters.json").read_text())
+    cube = np.array(case["cube"], dtype=np.uint16).reshape(2, 2, 2)
+    np.testing.assert_array_equal(filters.median(cube, 2).ravel(), case["median2"])
+    row = np.array([4, 7, 9], dtype=np.uint16).reshape(1, 1, 3)
+    np.testing.assert_array_equal(
+        filters.median(row, 3, mode="constant").ravel(),
+        case["constant_singleton_median"],
+    )
+    for ndim in (2, 3):
+        ramp = np.array(case["ramp3"], dtype=np.float32).reshape(
+            (1,) * (ndim - 1) + (3,)
+        )
+        np.testing.assert_array_equal(filters.sobel(ramp).ravel(), case[f"sobel{ndim}"])
     case = json.loads((fixtures / "threshold-u16.json").read_text())
     a = np.array(case["input"], dtype=np.uint16).reshape(case["shape_zyx"])
     expected = np.array(case["qim3d_bool"]).reshape(a.shape)
@@ -196,7 +209,7 @@ def test_native_pipeline_without_scipy(native, monkeypatch):
 import sys
 import numpy as np
 sys.modules["scipy"] = None
-from qim3d import filters
+from qim3d import filters, morphology
 
 pipeline = filters.Pipeline(
     filters.Gaussian(1), filters.Median(3), filters.Maximum(3),
@@ -204,6 +217,11 @@ pipeline = filters.Pipeline(
 )
 mask = pipeline(np.ones((5, 7), dtype=np.float32))
 assert mask.shape == (5, 7) and mask.dtype == bool and mask.all()
+a = np.arange(105, dtype=np.float32).reshape(3, 5, 7)
+b = filters.sobel(filters.gaussian(filters.median(a, 2), 1, mode="nearest"))
+assert b.shape == a.shape
+assert morphology.white_tophat(a, 2).shape == a.shape
+assert filters.tophat(a, radius=1).shape == a.shape
 assert "scipy.ndimage" not in sys.modules
 """
     subprocess.run([sys.executable, "-B", "-c", script], check=True)
@@ -211,11 +229,19 @@ assert "scipy.ndimage" not in sys.modules
 
 @pytest.mark.parametrize("dtype", [np.uint16, np.float32, np.float64])
 def test_no_extra_pixel_buffer(native, dtype):
+    from qim3d import morphology
+
     a = np.ones((16, 128, 128), dtype=dtype)
     a[0, 0, 0] = 0
     dst = np.empty_like(a)
     for call, payload in (
         (filters.Threshold(1), a.size),
+        (filters.Median(2, output=dst), 8 * a.itemsize),
+        (lambda x: morphology.opening(x, 3, output=dst), 3 * a[0].nbytes),
+        (
+            filters.Sobel() if a.dtype.kind == "f" else filters.Tophat(radius=1),
+            a.nbytes + (0 if a.dtype.kind == "f" else 3 * a[0].nbytes),
+        ),
         (filters.Maximum(3), a.nbytes),
         (filters.Maximum(3, output=dst), 0),
         (filters.Minimum(3), a.nbytes),
@@ -457,3 +483,194 @@ def test_incomplete_v1_library(native, monkeypatch, tmp_path):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     assert filters.minimum(a, 3, output=out) is out
     np.testing.assert_array_equal(out, ndimage.minimum_filter(a, 3), strict=True)
+
+
+MODES = ("reflect", "nearest", "constant", "mirror", "wrap")
+GREY = {
+    "erode": "grey_erosion",
+    "dilate": "grey_dilation",
+    "opening": "grey_opening",
+    "closing": "grey_closing",
+    "black_tophat": "black_tophat",
+    "white_tophat": "white_tophat",
+}
+
+
+@pytest.mark.parametrize("shape", [(5, 7), (1, 1, 3), (3, 5, 7)])
+@pytest.mark.parametrize("mode", MODES)
+def test_general_neighborhoods(native, shape, mode):
+    _, lib = native
+    src = np.random.default_rng(42).integers(65536, size=shape, dtype=np.uint16)
+    src.flags.writeable = False
+    out = np.empty_like(src)
+    sizes = (2, 3, 4)[-src.ndim :]
+    origin = (-1, 1, -2)[-src.ndim :]
+    fp = np.arange(np.prod(sizes)).reshape(sizes) % 3 == 0
+    opts = dict(mode=mode, cval=7)
+    for name in ("maximum", "minimum", "median"):
+        for support in [
+            dict(size=2),
+            dict(size=sizes, origin=origin),
+            dict(footprint=fp, origin=origin),
+        ]:
+            fn = getattr(filters, name.title())(output=out, **support, **opts)
+            ref = getattr(ndimage, name + "_filter")
+            expected = ref(src, **support, **opts)
+            with patch.object(
+                lib,
+                "cp_v1_neighborhood_volume_u16",
+                wraps=lib.cp_v1_neighborhood_volume_u16,
+            ) as call:
+                assert fn(src) is out
+                call.assert_called_once()
+                args = call.call_args.args
+                assert args[3] == src.ctypes.data and args[10] == out.ctypes.data
+            np.testing.assert_array_equal(out, expected, strict=True)
+    np.testing.assert_array_equal(
+        filters.median(src, 3, **opts),
+        ndimage.median_filter(src, 3, **opts),
+        strict=True,
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_grey_operations(native, mode):
+    from qim3d import morphology
+
+    _, lib = native
+    rng = np.random.default_rng(19)
+    fp = rng.random((2, 3, 4)) > 0.6
+    for dtype in ("?", "u1", "i2", "f4", "f8"):
+        a = (
+            rng.integers(0, 200, (3, 5, 7)).astype(dtype)
+            if dtype != "?"
+            else rng.random((3, 5, 7)) > 0.5
+        )
+        a.flags.writeable = False
+        before = a.copy()
+        dst = np.empty_like(a)
+        opts = dict(origin=(-1, 1, -1), mode=mode, cval=1)
+        for public, ref in GREY.items():
+            expected = getattr(ndimage, ref)(a, footprint=fp, **opts)
+            fn = getattr(morphology, public)
+            assert fn(a, fp, output=dst, **opts) is dst
+            np.testing.assert_array_equal(dst, expected, strict=True)
+        np.testing.assert_array_equal(a, before)
+    a = np.arange(105, dtype=np.uint16).reshape(3, 5, 7)
+    with patch.object(
+        lib, "cp_v1_neighborhood_volume_u16", wraps=lib.cp_v1_neighborhood_volume_u16
+    ) as call:
+        result = morphology.opening(a, (2, 3, 4), mode=mode)
+        call.assert_called_once()
+    np.testing.assert_array_equal(
+        result, ndimage.grey_opening(a, size=(2, 3, 4), mode=mode)
+    )
+
+
+def test_mutable_footprint_and_partial_failure(native, monkeypatch):
+    _, lib = native
+    a = np.arange(105, dtype=np.int16).reshape(3, 5, 7)
+    fp = np.zeros((3, 3, 3), bool)
+    fn = filters.Maximum(footprint=fp)
+    for idx in (0, -1):
+        fp.fill(False)
+        fp.flat[idx] = True
+        np.testing.assert_array_equal(fn(a), ndimage.maximum_filter(a, footprint=fp))
+    out = np.zeros_like(a)
+
+    def fail(*args):
+        out[0] = 42
+        return 3
+
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with patch.object(lib, "cp_v1_neighborhood_volume_i16", side_effect=fail) as call:
+        with pytest.raises(RuntimeError, match="Native execution"):
+            filters.minimum(a, 2, output=out)
+        call.assert_called_once()
+    assert (out[0] == 42).all() and not out[1:].any()
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("shape", [(5, 7), (2, 5, 7)])
+def test_gaussian_modes(native, mode, shape):
+    _, lib = native
+    rng = np.random.default_rng(42)
+    for dtype in ("u2", "f4", "f8"):
+        src = rng.uniform(0, 100, shape).astype(dtype)
+        dst = np.empty_like(src)
+        for options in [
+            dict(truncate=2.5),
+            dict(radius=(3, 1, 2)[-src.ndim :]),
+            dict(axes=(0, -1)),
+        ]:
+            kw = dict(mode=mode, cval=7, **options)
+            expected = ndimage.gaussian_filter(src, 1.25, **kw)
+            assert filters.Gaussian(1.25, output=dst, **kw)(src) is dst
+            tol = {"u2": 0, "f4": 1e-6, "f8": 1e-10}[dtype]
+            np.testing.assert_allclose(dst, expected, rtol=tol, atol=tol, strict=True)
+    if mode != "reflect":
+        with patch.object(
+            lib,
+            "cp_v1_gaussian_mode_volume_f64",
+            wraps=lib.cp_v1_gaussian_mode_volume_f64,
+        ) as call:
+            filters.gaussian(src, 1, mode=mode)
+            call.assert_called_once()
+
+
+@pytest.mark.parametrize("dtype,kind,tol", [("f4", "f32", 1e-5), ("f8", "f64", 1e-10)])
+@pytest.mark.parametrize("shape", [(3, 5), (3, 4, 7), (1, 3, 1)])
+def test_sobel_magnitude(native, dtype, kind, tol, shape):
+    _, lib = native
+    name = "cp_v1_sobel_volume_" + kind
+    a = np.random.default_rng(42).standard_normal(shape).astype(dtype)
+    a.flags.writeable = False
+    expected = np.sqrt(sum(ndimage.sobel(a, i) ** 2 for i in range(a.ndim)))
+    with patch.object(lib, name, wraps=getattr(lib, name)) as call:
+        out = filters.Sobel()(a)
+        call.assert_called_once()
+        assert call.call_args.args[3:7] == (
+            a.ctypes.data,
+            a.size,
+            a.ndim,
+            out.ctypes.data,
+        )
+    np.testing.assert_allclose(out, expected, rtol=tol, atol=tol, strict=True)
+    ramp = np.indices((3,) * len(shape), dtype=dtype)[-1]
+    result = filters.sobel(ramp)
+    assert result.flat[result.size // 2] == (8 if len(shape) == 2 else 32)
+
+
+@pytest.mark.parametrize(
+    "dtype,background",
+    [("u2", "bright"), ("i2", "bright"), ("u1", "dark"), ("f4", "dark")],
+)
+def test_background_pipeline(native, dtype, background):
+    from skimage import morphology
+
+    from qim3d.operations import remove_background
+
+    src = np.random.default_rng(42).integers(-1000, 1000, (5, 7, 9)).astype(dtype)
+    filtered = ndimage.median_filter(src, 2)
+    a = np.invert(filtered) if background == "bright" else filtered
+    expected = a - morphology.white_tophat(a, morphology.ball(2))
+    if background == "bright":
+        expected = np.invert(expected)
+    out = remove_background(src, min_object_radius=2, background=background)
+    np.testing.assert_array_equal(out, expected, strict=True)
+
+
+def test_large_rectangles_and_sparse_footprints(native, monkeypatch):
+    _, lib = native
+    a = np.arange(105, dtype=np.uint16).reshape(3, 5, 7)
+    np.testing.assert_array_equal(filters.maximum(a, 7), ndimage.maximum_filter(a, 7))
+    fp = np.zeros((7, 7, 7), bool)
+    fp.flat[::30] = True
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with patch.object(
+        lib, "cp_v1_neighborhood_volume_u16", wraps=lib.cp_v1_neighborhood_volume_u16
+    ) as call:
+        np.testing.assert_array_equal(
+            filters.maximum(a, footprint=fp), ndimage.maximum_filter(a, footprint=fp)
+        )
+        call.assert_called_once()

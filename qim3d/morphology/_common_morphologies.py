@@ -2,7 +2,8 @@ import logging
 from typing import Literal
 
 import numpy as np
-import scipy.ndimage as ndi
+
+from qim3d.filters import _chunkprocessing
 
 _logger = logging.getLogger(__name__)
 
@@ -54,6 +55,45 @@ def _create_kernel(k: int | tuple | np.ndarray) -> np.ndarray:
         raise TypeError(err)
 
 
+def _grey(kind, volume, kernel, method, kwargs):
+    plain = type(volume) is np.ndarray
+    try:
+        volume = np.asarray(volume)
+    except TypeError as e:
+        raise TypeError("Input volume must be array-like.") from e
+
+    assert len(volume.shape) == 3, "Volume must be three-dimensional."
+    if method != "scipy.ndimage":
+        raise ValueError(f"Unknown method '{method}'. Supported: 'scipy.ndimage'.")
+    kernel = _create_kernel(kernel)
+    assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
+
+    selection = _chunkprocessing.backend()
+    if selection == "require" and not plain:
+        raise NotImplementedError(f"Unsupported ChunkProcessing request for {kind}")
+    if selection != "original" and plain:
+        # SciPy treats nonzero kernel entries as active. Convert only the
+        # footprint, never the source image.
+        footprint = (
+            kernel.astype(bool, copy=False) if kernel.dtype.kind in "biuf" else kernel
+        )
+        op = kind
+        if volume.dtype == np.bool_:
+            op = {"white_tophat": "opening", "black_tophat": "closing"}.get(kind, kind)
+        result = _chunkprocessing.neighborhood(
+            op, volume, None, footprint, False, kwargs
+        )
+        if result is not NotImplemented:
+            if op != kind:
+                np.logical_xor(volume, result, out=result)
+            return result
+
+    from scipy import ndimage
+
+    name = kind if kind.endswith("_tophat") else "grey_" + kind
+    return getattr(ndimage, name)(volume, footprint=kernel, **kwargs)
+
+
 def dilate(
     volume: np.ndarray,
     kernel: int | tuple | np.ndarray,
@@ -68,7 +108,7 @@ def dilate(
     Args:
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
-        method (Literal["scipy.ndimage"], optional): The backend implementation to use. Currently only 'scipy.ndimage' is supported. Defaults to 'scipy.ndimage'.
+        method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method.
 
     Returns:
@@ -101,23 +141,7 @@ def dilate(
         <!-- /k3d-example -->
     """
 
-    try:
-        volume = np.asarray(volume)
-    except TypeError as e:
-        err = "Input volume must be array-like."
-        raise TypeError(err) from e
-
-    assert len(volume.shape) == 3, "Volume must be three-dimensional."
-
-    if method == "scipy.ndimage":
-        kernel = _create_kernel(kernel)
-        assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
-
-        return ndi.grey_dilation(volume, footprint=kernel, **kwargs)
-
-    else:
-        err = f"Unknown method '{method}'. Supported: 'scipy.ndimage'."
-        raise ValueError(err)
+    return _grey("dilation", volume, kernel, method, kwargs)
 
 
 def erode(
@@ -134,7 +158,7 @@ def erode(
     Args:
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
-        method (Literal["scipy.ndimage"], optional): The backend implementation to use. Currently only 'scipy.ndimage' is supported. Defaults to 'scipy.ndimage'.
+        method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method.
 
     Returns:
@@ -166,23 +190,7 @@ def erode(
         <!-- /k3d-example -->
     """
 
-    try:
-        volume = np.asarray(volume)
-    except TypeError as e:
-        err = "Input volume must be array-like."
-        raise TypeError(err) from e
-
-    assert len(volume.shape) == 3, "Volume must be three-dimensional."
-
-    if method == "scipy.ndimage":
-        kernel = _create_kernel(kernel)
-        assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
-
-        return ndi.grey_erosion(volume, footprint=kernel, **kwargs)
-
-    else:
-        err = f"Unknown method '{method}'. Supported: 'scipy.ndimage'."
-        raise ValueError(err)
+    return _grey("erosion", volume, kernel, method, kwargs)
 
 
 def opening(
@@ -199,7 +207,7 @@ def opening(
     Args:
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
-        method (Literal["scipy.ndimage"], optional): The backend implementation to use. Currently only 'scipy.ndimage' is supported. Defaults to 'scipy.ndimage'.
+        method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method.
 
     Returns:
@@ -240,23 +248,7 @@ def opening(
         <!-- k3d-output: opening/opened -->
         <!-- /k3d-example -->
     """
-    try:
-        volume = np.asarray(volume)
-    except TypeError as e:
-        err = "Input volume must be array-like."
-        raise TypeError(err) from e
-
-    assert len(volume.shape) == 3, "Volume must be three-dimensional."
-
-    if method == "scipy.ndimage":
-        kernel = _create_kernel(kernel)
-        assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
-
-        return ndi.grey_opening(volume, footprint=kernel, **kwargs)
-
-    else:
-        err = f"Unknown method '{method}'. Supported: 'scipy.ndimage'."
-        raise ValueError(err)
+    return _grey("opening", volume, kernel, method, kwargs)
 
 
 def closing(
@@ -273,7 +265,7 @@ def closing(
     Args:
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
-        method (Literal["scipy.ndimage"], optional): The backend implementation to use. Currently only 'scipy.ndimage' is supported. Defaults to 'scipy.ndimage'.
+        method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method.
 
     Returns:
@@ -307,23 +299,7 @@ def closing(
         <!-- /k3d-example -->
     """
 
-    try:
-        volume = np.asarray(volume)
-    except TypeError as e:
-        err = "Input volume must be array-like."
-        raise TypeError(err) from e
-
-    assert len(volume.shape) == 3, "Volume must be three-dimensional."
-
-    if method == "scipy.ndimage":
-        kernel = _create_kernel(kernel)
-        assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
-
-        return ndi.grey_closing(volume, footprint=kernel, **kwargs)
-
-    else:
-        err = f"Unknown method '{method}'. Supported: 'scipy.ndimage'."
-        raise ValueError(err)
+    return _grey("closing", volume, kernel, method, kwargs)
 
 
 def black_tophat(
@@ -340,7 +316,7 @@ def black_tophat(
     Args:
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
-        method (Literal["scipy.ndimage"], optional): The backend implementation to use. Currently only 'scipy.ndimage' is supported. Defaults to 'scipy.ndimage'.
+        method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method.
 
     Returns:
@@ -372,23 +348,7 @@ def black_tophat(
         <!-- /k3d-example -->
     """
 
-    try:
-        volume = np.asarray(volume)
-    except TypeError as e:
-        err = "Input volume must be array-like."
-        raise TypeError(err) from e
-
-    assert len(volume.shape) == 3, "Volume must be three-dimensional."
-
-    if method == "scipy.ndimage":
-        kernel = _create_kernel(kernel)
-        assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
-
-        return ndi.black_tophat(volume, footprint=kernel, **kwargs)
-
-    else:
-        err = f"Unknown method '{method}'. Supported: 'scipy.ndimage'."
-        raise ValueError(err)
+    return _grey("black_tophat", volume, kernel, method, kwargs)
 
 
 def white_tophat(
@@ -405,7 +365,7 @@ def white_tophat(
     Args:
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
-        method (Literal["scipy.ndimage"], optional): The backend implementation to use. Currently only 'scipy.ndimage' is supported. Defaults to 'scipy.ndimage'.
+        method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method.
 
     Returns:
@@ -437,20 +397,4 @@ def white_tophat(
         <!-- /k3d-example -->
     """
 
-    try:
-        volume = np.asarray(volume)
-    except TypeError as e:
-        err = "Input volume must be array-like."
-        raise TypeError(err) from e
-
-    assert len(volume.shape) == 3, "Volume must be three-dimensional."
-
-    if method == "scipy.ndimage":
-        kernel = _create_kernel(kernel)
-        assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
-
-        return ndi.white_tophat(volume, footprint=kernel, **kwargs)
-
-    else:
-        err = f"Unknown method '{method}'. Supported: 'scipy.ndimage'."
-        raise ValueError(err)
+    return _grey("white_tophat", volume, kernel, method, kwargs)

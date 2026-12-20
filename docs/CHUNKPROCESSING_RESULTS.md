@@ -1,5 +1,82 @@
 # ChunkProcessing experiment
 
+## Whole-array filters and morphology · 20 December 2026
+
+Speedup is the median time of **unmodified qim3d 1.7.0** (`6bebbc4`)
+divided by the median time of qim3d `af59c52` plus this change with
+`QIM3D_BACKEND=require`. Both public calls allocate a fresh result.
+All 16 complete outputs matched exactly on these inputs. The benchmark
+checks one real ABI call for each case before timing. Eligibility checks,
+footprint preparation, Python dispatch and temporary allocations are
+included in each timed call.
+
+| Operation | Speedup | Native pixel scratch |
+|---|---:|---:|
+| Median 2³ | 1.34× | 16 bytes |
+| Maximum, seven-point cross | 37.59× | 0 |
+| Opening, seven-point cross | 36.38× | 72 KiB |
+| Gaussian reflect | 2.67× | 48 KiB |
+| Gaussian nearest | 2.65× | 48 KiB |
+| Gaussian constant zero | 2.79× | 48 KiB |
+| Gaussian mirror | 2.31× | 48 KiB |
+| Gaussian wrap | 2.39× | 48 KiB |
+| Sobel magnitude | 1.36× | 0 |
+| Background estimate, dark, radius 3 | 9.83× | 168 KiB |
+| Opening 3³ | 7.51× | 72 KiB |
+| Opening 7³ | 0.40× | 168 KiB |
+| Maximum 5³ | 1.44× | 0 |
+| Maximum 6³ | 0.77× | 0 |
+| Maximum 7³ | 0.46× | 0 |
+| Maximum 9³ | 0.20× | 0 |
+
+**Dispatch decision.** Full rectangles become expensive as the offset
+count increases. Auto keeps dense extrema and grayscale operations
+above 125 entries on the original path. This is a provisional M1
+heuristic extrapolated from UInt16 cubes. Sparse footprints and median
+keep native eligibility. The 7³ and 9³ measurements above force Rust.
+See the [request for separable rectangles](CHUNKPROCESSING_REQUIREMENTS.md#delivered-plans-and-remaining-work).
+
+The scratch column counts typed workspace from the adapter contract.
+Each XY plane is 24 KiB for UInt16. Exclude output (1.5 MiB for UInt16,
+3 MiB for Float32), offsets, tap storage and metadata. These are workspace
+sizes, not process RSS. Separate tracemalloc tests limit additional
+Python and NumPy allocations to expected buffers plus 64 KiB. They
+cannot detect private Rust allocations.
+
+[Reproduce](CHUNKPROCESSING.md#local-reproduction-and-status) with
+[the paired script](../scripts/benchmark_array_filters.py).
+[Raw measurements](chunkprocessing-array-filters.csv) give two warm-up
+rounds and ten measured rounds in microseconds, alternating order in
+one process. Use read-only 64×96×128 UInt16 values from
+`default_rng(20261220).integers(65536, size=shape, dtype="u2")`, then
+standard normal Float32 from the same generator for Sobel. Gaussian
+σ = 1. The machine was an Apple M1, macOS arm64, CPython 3.12.16,
+NumPy 2.5.5, SciPy 1.18.1, Rust 1.100.1, single worker with numerical
+thread limits set to one. The isolated release build and matching
+adapter include **uncommitted changes** on ChunkProcessing `81f978d`.
+The SHA-256 of `bindings/python/_native.py` was
+`dd155a15c1f2a486baa255e7ed9bb653bce58a6193b6b75e00dc34841fc153b0`.
+
+### Verification of the whole-array integration
+
+| Targeted pytest run | Result |
+|---|---|
+| Filters, morphology and test_operations.py, native tests enabled | 155 passed |
+| Strict native suite plus existing filter, morphology and operation tests | 121 passed |
+| Original backend, existing filter, morphology and operation tests | 18 passed |
+| No adapter or library on the path | 52 passed, 103 native tests skipped |
+
+Runs overlap. Used `--confcutdir=tests/filters` to omit the unrelated
+root dataset fixture, which imports unavailable nibabel. The suite
+checks execution with SciPy blocked, stale adapters, pointer identity,
+output reuse, partial native writes, mutation of footprints and the
+background removal pipeline. A separate local sweep passed 3,720
+full-output comparisons with SciPy across five modes and nine scalar
+types, including asymmetric supports, singleton axes and Gaussian axis
+selection. It used the [numerical rules](CHUNKPROCESSING.md#whole-array-selection).
+A sign-bit probe found different negative-zero exterior votes on Float32
+at size two. Such constants now use the reference path.
+
 ## Automatic selection and floating-point filters · 20 December 2026
 
 The default configuration used the native backend for all 16 cases below.
