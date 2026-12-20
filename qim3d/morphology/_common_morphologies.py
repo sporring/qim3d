@@ -65,28 +65,45 @@ def _grey(kind, volume, kernel, method, kwargs):
     assert len(volume.shape) == 3, "Volume must be three-dimensional."
     if method != "scipy.ndimage":
         raise ValueError(f"Unknown method '{method}'. Supported: 'scipy.ndimage'.")
-    kernel = _create_kernel(kernel)
-    assert kernel.ndim == 3, "Kernel must a 3D np.ndarray."
+    # Send rectangular sizes directly. Reserve footprint construction for
+    # the reference implementation and its original validation errors.
+    if type(kernel) is int:
+        size = (kernel,) * 3
+    elif (
+        type(kernel) is tuple
+        and len(kernel) in (1, 3)
+        and all(type(n) is int for n in kernel)
+    ):
+        size = kernel * 3 if len(kernel) == 1 else kernel
+    else:
+        size = None
+        kernel = _create_kernel(kernel)
 
     selection = _chunkprocessing.backend()
     if selection == "require" and not plain:
         raise NotImplementedError(f"Unsupported ChunkProcessing request for {kind}")
     if selection != "original" and plain:
-        # SciPy treats nonzero kernel entries as active. Convert only the
-        # footprint, never the source image.
-        footprint = (
-            kernel.astype(bool, copy=False) if kernel.dtype.kind in "biuf" else kernel
-        )
+        footprint = None
+        if size is None:
+            # Convert only the kernel. Nonzero entries are active.
+            footprint = (
+                kernel.astype(bool, copy=False)
+                if kernel.dtype.kind in "biuf"
+                else kernel
+            )
         op = kind
         if volume.dtype == np.bool_:
             op = {"white_tophat": "opening", "black_tophat": "closing"}.get(kind, kind)
         result = _chunkprocessing.neighborhood(
-            op, volume, None, footprint, False, kwargs
+            op, volume, size, footprint, False, kwargs
         )
         if result is not NotImplemented:
             if op != kind:
                 np.logical_xor(volume, result, out=result)
             return result
+
+    if size is not None:
+        kernel = _create_kernel(kernel)
 
     from scipy import ndimage
 

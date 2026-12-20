@@ -278,7 +278,8 @@ def test_float_promotion_and_special_values(monkeypatch):
         filters.gaussian(np.full((3, 5), np.finfo(np.float64).max), 1)
 
 
-def test_integer_sobel_reference_only(volume, monkeypatch):
+def test_unsupported_integer_sobel(volume, monkeypatch):
+    volume = volume.astype(np.int64)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     expected = np.sqrt(sum(ndimage.sobel(volume, i) ** 2 for i in range(3)))
     np.testing.assert_array_equal(filters.Sobel()(volume), expected)
@@ -317,7 +318,10 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
         volume.astype(volume.dtype.newbyteorder("S")),
     ):
         np.testing.assert_array_equal(fn(a, 3), reference(a, 3), strict=True)
-    for options in (dict(mode="grid-wrap"), dict(output=np.float64)):
+    for options in (
+        dict(mode="grid-wrap"),
+        dict(output=np.int32 if name == "gaussian" else np.float64),
+    ):
         np.testing.assert_array_equal(
             fn(volume, 3, **options), reference(volume, 3, **options), strict=True
         )
@@ -409,8 +413,14 @@ def test_plan_fallback_and_validation(monkeypatch, volume):
         morphology.opening(volume, 3, output=volume)
 
 
-def test_auto_dense_and_subclass_fallback(fallback, volume):
+def test_auto_dense_and_subclass_fallback(volume, monkeypatch):
     from qim3d import morphology
+    from qim3d.filters import _chunkprocessing
+
+    # A matched older adapter would enumerate all offsets.
+    legacy = SimpleNamespace(grey_plan=lambda *a, **k: pytest.fail("dense plan"))
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
 
     np.testing.assert_array_equal(
         filters.maximum(volume, 6), ndimage.maximum_filter(volume, 6)
@@ -486,4 +496,68 @@ def test_expanded_options_without_library(monkeypatch, volume):
         filters.gaussian(volume, 1, truncate=2, mode="constant"),
         ndimage.gaussian_filter(volume, 1, truncate=2, mode="constant"),
         strict=True,
+    )
+
+
+def test_output_precision_and_single_derivative(monkeypatch):
+    from qim3d.filters import _chunkprocessing
+
+    # No mixed Gaussian kernel in the older analysis release.
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    legacy = SimpleNamespace(
+        gaussian_zyx_into=lambda *a, **k: pytest.fail("integer intermediate")
+    )
+    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
+    src = np.zeros((9, 9, 9), np.uint16)
+    src[4, 4, 4] = 1
+    dst = np.empty(src.shape, np.float32)
+    assert filters.gaussian(src, 1, output=dst) is dst
+    assert 0.063 < dst[4, 4, 4] < 0.064
+    mask = src > 0
+    with pytest.raises(RuntimeError):
+        filters.minimum(mask, 3, output="bool")
+    a = src.astype(float)
+    options = dict(mode="nearest", order=(1, 0, 0))
+    np.testing.assert_array_equal(
+        filters.gaussian(a, 1, **options), ndimage.gaussian_filter(a, 1, **options)
+    )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError):
+        filters.gaussian(a, 1, **options)
+    with pytest.raises(NotImplementedError):
+        filters.gaussian(src, 1, output="float32")
+
+
+@pytest.mark.parametrize("kind", ["u4", "i4"])
+def test_sobel_directional_policy(monkeypatch, kind):
+    from qim3d.filters import _chunkprocessing as cp
+
+    dtype = np.dtype(kind)
+    info = np.iinfo(dtype)
+    # Exercise both known directional policies independently of the test host.
+    for expected, answers in (
+        ("wrap", [4, -4 if kind == "i4" else 2**32 - 4]),
+        ("saturate", [info.max, info.min]),
+        (None, [info.min, info.min]),
+    ):
+        monkeypatch.setattr(
+            ndimage, "sobel", lambda a, axis: np.array([[answers.pop(0)]], dtype)
+        )
+        assert cp._sobel_policy.__wrapped__(dtype) == expected
+
+
+def test_float64_invalid_destinations(fallback):
+    a = np.arange(105, dtype=np.float64).reshape(3, 5, 7)
+    expected = ndimage.maximum_filter(a, 7)
+    assert filters.maximum(a, 7, output=a) is a
+    np.testing.assert_array_equal(a, expected)
+    with pytest.raises(RuntimeError):
+        filters.gaussian(a, 1, output=a[0])
+
+
+def test_auto_mixed_gaussian_keeps_faster_reference(fallback, volume):
+    out = np.empty(volume.shape, dtype=np.float64)
+    assert filters.gaussian(volume, 1, output=out) is out
+    np.testing.assert_array_equal(
+        out, ndimage.gaussian_filter(volume, 1, output=np.float64)
     )

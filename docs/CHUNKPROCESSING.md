@@ -1,10 +1,10 @@
 # Experimental filter backend contract
 
-Target qim3d `af59c52` plus this integration on `chunkProcessingBackend`
-and the 20 December 2026 ChunkProcessing working tree based on `81f978d`,
-**including** its uncommitted `array-filters.md` implementation. Use the
-matching whole-array Python adapter and library. See the
-[binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
+Target qim3d `5671d72` plus this integration on `chunkProcessingBackend`
+and ChunkProcessing `b4f0f3e` with its matching whole-array binding.
+The optional mixed Gaussian path also targets the subsequent spatial
+working tree. See the [tested builds](CHUNKPROCESSING_RESULTS.md).
+See the [binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
 and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
 inventory at an earlier pin.
 
@@ -15,7 +15,8 @@ identify the scalar bindings. Earlier benchmarks refer to older releases.
 
 Keep [the existing entry points](../qim3d/filters/_common_filter_methods.py).
 Threshold, neighborhood filters, Gaussian, Sobel, the background filter
-and all six `qim3d.morphology` operations participate. Classes and
+and all six `qim3d.morphology` operations participate. Structure tensor
+is an explicit experiment in require mode only. Classes and
 pipelines share the same computational paths. Read
 `QIM3D_BACKEND` at call time. No public backend argument, package dependency,
 filter state or pipeline change. Like StackProcessing's KernelBackend, decide
@@ -40,7 +41,8 @@ including native status errors. A failed operation may have written part of
 a supplied output. Discard it. Never retry. Verify actual ABI entry in tests
 and benchmarks, since even a successful numerical comparison can hide fallback.
 
-Import SciPy only on the reference path. Keep Dask and scikit-image
+Import SciPy only on the reference path and for the optional, cached
+32-bit Sobel compatibility probe. Keep Dask and scikit-image
 imports inside the calls that use them. A fresh process must be able to
 import filters and morphology and execute compatible calls with SciPy
 blocked. Other qim3d modules and fallback paths still need SciPy.
@@ -91,8 +93,9 @@ specified scratch. Check unsupported options before allocation.
   SciPy's warnings for simultaneous size and footprint via fallback.
   Keep direct centered size-three extrema and odd median fast paths
   where equivalent. Explicitly request reflection despite the standalone
-  median's faster zero default. Single extrema have no pixel scratch.
-  Median needs one typed sample per vote. Plans use O(votes) metadata.
+  median's faster zero default. Single sparse extrema have no pixel scratch.
+  Median needs one typed sample per vote. General plans use O(votes)
+  metadata. Large dense boxes use a constant-size descriptor.
 * `qim3d.morphology.{dilate,erode,opening,closing,white_tophat,black_tophat}`
   keep `(volume, kernel, method="scipy.ndimage", **kwargs)`, existing
   conversion and 3D validation. The historical method name selects the
@@ -113,7 +116,7 @@ specified scratch. Check unsupported options before allocation.
   rank. Unnormalized reflected differences give interior ramp magnitude
   8 in 2D and 32 in 3D. No directional images. Compare with original
   typed SciPy directions and NumPy magnitude at absolute and relative
-  tolerances of 1e-5 (Float32) or 1e-10 (Float64). Keep integers on SciPy.
+  tolerances of 1e-5 (Float32) or 1e-10 (Float64). Integer promotion is specified below.
 * `gaussian(volume, sigma, dask=False, chunks="auto", **kwargs)` and
   `Gaussian` use `gaussian_zyx_into(lib, src, sigma, out, radius=radius, mode=mode, cval=cval)`
   (the explicit-handle implementation of `gaussian_into`) for integer
@@ -141,7 +144,7 @@ Spatial calls require nonempty 2D or 3D inputs (3D for morphology and
 background estimation), Dask off and half-sample reflection by default.
 Neighborhoods, grayscale morphology and Gaussian support reflect, nearest,
 mirror, wrap and constant. Use finite representable constants, integral
-for integer rank filters. Allow `output=None` or a writable,
+for integer rank filters. Allow `output=None`, a matching dtype specification or a writable,
 disjoint ndarray with the same shape, dtype and storage constraints.
 Return it by identity. Fall back in auto for aliases, other modes,
 unsupported footprints, keywords and conversions.
@@ -175,17 +178,91 @@ failure propagation, invalid calls, strict rejection, fallback, saved
 pipeline results and classes. Test physical edges and singleton axes.
 The qim3d interface takes whole volumes only.
 
-### Automatic selection for dense neighborhoods
+### Dense rectangles and dtype policy
 
-The first integrated UInt16 measurements showed a crossover between
-5³ and 6³ for maximum and a slowdown at 7³ for opening. General plans
-enumerate every offset, whereas the original implementation separates
-rectangles into axis passes. Until the binding specializes dense
-rectangles, use the reference path in auto for full extrema and
-morphology supports above 125 entries. This provisional heuristic
-extrapolates the measured crossover to other rectangular shapes and
-types. It does not apply to sparse footprints or median. Keep all valid
-sizes available in require mode. Test the decision before plan creation.
+For sizes and full footprints with any side above three, let the binding
+choose its separable rectangle kernel automatically. Preserve support
+for shifted anchors, dilation reversal, all five modes, top hats and
+Boolean XOR. Check single-call dispatch, output identity and exact
+results for both rectangle and general paths. Rectangle scratch is at
+most six lines of the longest axis. Avoid constructing a Boolean cube
+for valid integer morphology sizes. A matched pre-rectangle adapter
+can still run its older subset. Keep the 125-entry auto cutoff only
+for those older dense plans. Reject a mismatched library before writes.
+
+qim3d interprets `output` as a destination or dtype specification.
+For a matching native dtype object, numeric string or scalar class,
+allocate the result once. Preserve SciPy's invalid dtype errors (including
+Boolean strings) on the reference path. Keep dtype-changing requests on
+the reference backend unless the kernel specifies the exact pair and
+intermediate stores. Never cast either image just to qualify for dispatch.
+
+With matching line kernels and adapter in require mode, dispatch UInt8
+and UInt16 sources with a Float32 or Float64 destination to
+`gaussian_into` for at least one active smoothing axis. Use the same
+axes, modes, radii and truncation rules as same-type smoothing. Validate
+constant padding in destination precision. Preserve fractional values
+through each typed pass, using one scratch line of max(shape) output
+elements. Keep these pairs on the original path in auto because the
+measured native line passes took more than twice as long. Test unit
+impulses, random values, reordered memory exclusions,
+explicit output identity and zero-sigma fallback. Compare to SciPy with
+absolute and relative tolerances 1e-6 for Float32 and 1e-10 for Float64.
+
+For reflected 2D and 3D integer Sobel, use
+`sobel_magnitude_into(lib, src, out, directional=policy)`. Allocate the
+NumPy square-root dtype directly (Float16, Float32, Float64 for signed
+and unsigned 8, 16, 32 bits). Directions wrap at 8 and 16 bits. For
+32 bits check local SciPy directional stores once on tiny synthetic ramps
+before dispatch. Select wrap or saturation only when verified, and use
+the binding's wrap convention if SciPy is absent. Squares and sums wrap
+at source width. Check exact values, dtype, NaN positions, invalid sqrt
+handling and no directional buffers.
+
+### Gaussian derivatives and structure tensors
+
+Keep `filters.gaussian(order=...)` on its reference path for active
+derivatives. A scalar order applies on each axis. A single requested
+partial requires one destination. Allocating three components to discard
+two violates the memory contract. Use the private whole-gradient route
+for all three components, and the fused native plan for tensors.
+
+* `gradient_into(lib, src, sigma, out, method=..., mode="nearest")`
+  accepts the sampled derivative (`gaussian`), three-point differences
+  after shared smoothing (`centered`) or five-point differences with
+  extended smoothing (`centered4`). Output order is Z,Y,X.
+  `hessian_into(lib, src, sigma, out, mode="nearest")` uses centered
+  differences with ZZ,ZY,ZX,YY,YX,XX output. These are private adapter
+  calls, with a matching dense Float32 or Float64 destination of shape
+  (components,Z,Y,X). No new public functions.
+* `processing.structure_tensor(volume, sigma=1.0, rho=6.0,
+  base_noise=True, smallest=True, visualize=False, **viz_kwargs)`
+  retains the reference solver in auto and original. Its handling of
+  degenerate eigenspaces and the native solver's timing preclude a
+  transparent switch. In require, use
+  `tensor_plan(lib, dtype, sigma, rho, full=not smallest, method="gaussian")`
+  then `apply_into(src, values, vectors)`. Explicit sampled derivatives
+  preserve the original nearest, truncate-4 convention. Compare the
+  shared-smoothing alternatives privately. Keep qim3d's seeded noise,
+  Float32 conversion for integers, Float64 promotion with noise, print
+  and visualization. Use the noise buffer as the sum destination.
+* Require finite dense 3D inputs with headroom for derivative taps
+  and tensor products, scalar scales, positive sampled sigma
+  and nonnegative rho. Return ascending values (3,Z,Y,X) and XYZ
+  components (3,Z,Y,X) or (eigenvector,XYZ,Z,Y,X), matching the actual
+  structure-tensor 0.3.4 output order. Retain separate caller-owned
+  destinations until return. No full tensor field or gradient images
+  for the fused calculation. Sampled tensor workspace is five XY planes
+  plus taps. The five-point method uses ten planes plus edge rows and
+  columns. Propagate native failures without retry.
+* Test normalized fixtures at absolute and relative tolerances 2e-5
+  for Float32 and 1e-10 for Float64 for components and sampled
+  eigenvalues. Check sign-independent unit directions for separated
+  eigenvalues, full basis orthogonality and eigen-equation residuals.
+  Compare signed components on stable examples. Repeated eigenvalues
+  admit multiple bases. The native solver can return finite directions
+  where the original returns NaNs. Never treat finite differences as
+  roundoff changes in the sampled operator.
 
 ### Private correlation benchmark
 
@@ -229,7 +306,7 @@ shell. Use `python -B` or the environment variable below to prevent bytecode
 writes to the external checkout.
 
 ```sh
-python -m pytest -q tests/filters tests/morphology tests/operations/test_operations.py
+python -m pytest -q tests/filters tests/morphology tests/operations/test_operations.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
 cp_root="$(cd ../ChunkProcessing && pwd)"
 out="$(mktemp -d)"
 cargo build --manifest-path "$cp_root/Cargo.toml" --locked --release \
@@ -242,8 +319,8 @@ esac
 export CHUNKPROCESSING_LIB="$out/rust/release/$asset"
 export PYTHONPATH="$cp_root${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
-QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters tests/morphology tests/operations/test_operations.py
-QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test_chunkprocessing_native.py tests/filters/test_filters.py tests/morphology tests/operations/test_operations.py
+QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters tests/morphology tests/operations/test_operations.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
+QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test_chunkprocessing_native.py tests/filters/test_filters.py tests/morphology tests/operations/test_operations.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
 python -m scripts.benchmark_chunkprocessing > "$out/measurements.jsonl"
 ```
 
@@ -259,12 +336,16 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 git show 6bebbc4:qim3d/filters/_common_filter_methods.py > "$out/original.py"
 git show 6bebbc4:qim3d/morphology/_common_morphologies.py > "$out/morph.py"
-python -B -m scripts.benchmark_array_filters "$out/original.py" "$out/morph.py" > "$out/array-filters.csv"
+git show 6bebbc4:qim3d/processing/_structure_tensor.py > "$out/tensor.py"
+python -B -m scripts.benchmark_array_filters "$out/original.py" "$out/morph.py" --original-tensor "$out/tensor.py" > "$out/array-filters.csv"
 python -B -m scripts.benchmark_maximum_calls --filters "$out/original.py" > "$out/filters.csv"
 for run in 1 2 3; do
     python -B -m scripts.benchmark_maximum_calls "$out/original.py" > "$out/maximum-$run.csv"
 done
 ```
+
+Add `--mixed` to the array-filter benchmark for the newer binding with
+Gaussian line kernels. The benchmark requires native execution.
 
 With those exports, `python script.py` tries compatible operations by
 default. Set `QIM3D_BACKEND=original` for the control or
@@ -297,7 +378,7 @@ separately. This experiment reads the shared fixtures in place.
 | Threshold and histograms | Prefer NumPy for standalone masks. Evaluate merged block counts for integer histograms with exact bins and ties. Preserve subsampling, constant-image exceptions and scikit-image estimators. For [0,0,0,10,10,10] qim3d Otsu returns 0, the StackProcessing midpoint is 5. Intensity statistics select positive values after masking. |
 | Median | Use the general plan for even sizes, footprints and singleton constant padding. Keep the reflected odd-cube fast path. |
 | Morphology | Use full grayscale plans with flat footprints. StackProcessing's separate directional binary approximation has different support. Keep the 3D public contract. |
-| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Float32/64 Sobel. Wait for typed integer overflow and square-root promotion. Derivative order, sign, smoothing factors and selected axes still matter. |
+| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Keep single-output Gaussian derivatives on the reference path. Derivative order, sign, smoothing factors and selected axes still matter. |
 | Structure tensors, vectors and RGB | Preserve optional seeded noise, ascending eigenvalues, eigenvector choice and component-first (3,Z,Y,X) or (3,3,Z,Y,X) results. RGB overlay uses trailing channels. Never infer channels from extent three. Accept packed strides or separately retained component planes independently when designing future calls. No compulsory .NET packing. |
 | Components and distances | Defer until seam equivalences across requested connectivity and deterministic public label IDs, counts, boxes and Python objects are tested. Watershed depends on full unsigned Euclidean distance to background. A bounded signed distance band changes that problem. |
 | Resampling and interpolation | Investigate nearest and linear mapped blocks first. Match coordinate endpoints, extension and axis order in map_coordinates. Higher orders may require a global spline prefilter. Budget inverse-mapped source coverage before promising bounded streaming. |

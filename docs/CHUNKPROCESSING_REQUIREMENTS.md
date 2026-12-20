@@ -2,9 +2,8 @@
 
 **For the ChunkProcessing development thread · 20 December 2026**
 
-Tested qim3d `af59c52` plus this integration with the **working tree**
-of ChunkProcessing `81f978d`, including the uncommitted array filters.
-See the [results](CHUNKPROCESSING_RESULTS.md) for earlier test revisions.
+Tested qim3d `5671d72` plus this integration with ChunkProcessing
+`b4f0f3e`. See [results](CHUNKPROCESSING_RESULTS.md).
 Keep StackProcessing's storage, scheduling, numerical conventions and
 existing .NET calls intact. Implement the native work in ChunkProcessing.
 qim3d will own dispatch, validation, defaults, classes, metadata, saved
@@ -12,10 +11,11 @@ outputs, warnings, Dask and fallback. No new public qim3d arguments.
 
 **Delivered and integrated** — General min, max and median, including
 even supports and shifted footprints, all six flat grayscale operations,
-Gaussian smoothing in five boundary modes and reflected Float32/64 Sobel.
-See the [current subsets](CHUNKPROCESSING.md) and
-[earlier inventory](CHUNKPROCESSING_COVERAGE.md). The next filter
-priorities are dense rectangle speed, integer Sobel and typed outputs.
+separable dense rectangles, Gaussian smoothing in five modes and reflected
+floating and integer Sobel. Sampled and centered gradients, Hessians and
+tensor plans are available for [explicit experiments](CHUNKPROCESSING.md#gaussian-derivatives-and-structure-tensors)
+in qim3d. Remaining priorities include a single-output Gaussian derivative,
+geometry and segmentation. Standalone dtype conversion belongs to qim3d.
 The goal is to replace image-processing calls made directly by qim3d.
 Other packages can continue to use SciPy.
 
@@ -29,9 +29,9 @@ functions, 11 now have partial native coverage including Sobel magnitude. Thresh
 
 | Area | Functions / calls | Outstanding work for full-volume Python calls |
 |---|---:|---|
-| Gaussian, maximum, minimum, median | 4 / 4 | Cover Gaussian derivatives, arbitrary pass order, selected axes for rank filters, per-axis modes, exceptional floats and output conversions. Keep unsupported layouts and alias handling in qim3d. |
-| Sobel | 1 / 3 | Integer intermediate arithmetic and square-root promotion are outstanding. |
-| Grayscale morphology | 6 / 6 | Specialize large rectangles. Non-flat structures, axis subsets and mixed output dtypes still need support. |
+| Gaussian, maximum, minimum, median | 4 / 4 | Cover single-output Gaussian derivatives, arbitrary pass order, selected axes for rank filters, per-axis modes, exceptional floats and specific mixed-precision pairs. |
+| Sobel | 1 / 3 | Verify directional overflow on each target. Both native variants are integrated. |
+| Grayscale morphology | 6 / 6 | Non-flat structures and axis subsets remain on SciPy. |
 | Geometry | 3 / 13 | Six `zoom`, six `map_coordinates` and one `rotate` call. Cover endpoint and grid modes, outside samples, rotation shape, coordinate arrays and interpolation orders. See the resize counterexamples below. |
 | Components | 3 / 5 | Bind six-connected labeling, extend to 18 and 26 neighbors, and provide `find_objects` bounds with gaps. qim3d can map `generate_binary_structure` to connectivity directly. |
 | Distance | 1 / 1 | Expose a full unsigned Float64 Euclidean distance transform to background. The signed, truncated Float32 band has different values and coverage. |
@@ -40,8 +40,7 @@ For this narrower goal, prioritize these rows over Otsu estimation, tensor
 analysis or watershed flooding. Those operations use other libraries.
 Keep the existing `method="scipy.ndimage"` morphology argument compatible.
 Eligible calls prefer ChunkProcessing when configured. A subprocess with
-SciPy blocked executes native filters and morphology. Unsupported and
-large dense cases still use SciPy in auto. Keep testing other modules
+SciPy blocked executes native filters and morphology. Unsupported calls still use SciPy in auto. Keep testing other modules
 independently, allowing third-party packages to use SciPy.
 
 ## Floating-point eligibility and 2D storage
@@ -79,7 +78,7 @@ image. Until an option is available, unsupported calls stay on SciPy.
   `gaussian_zyx_into` already provides the required reflected Gaussian.
 * **Delivered.** `median_plan` and `grey_plan` handle all five modes,
   including constant votes on singleton axes. The new whole-array Sobel
-  gives the reflected, unnormalized magnitude for both float types.
+  gives reflected, unnormalized magnitude for integer and floating inputs.
 * **Delivered.** `gaussian_into(src, sigma, out, *, radius=None,
   scratch=None, mode="reflect", cval=0)` supports reflect, nearest,
   constant, mirror and wrap with typed ZYX passes. Keep those guarantees
@@ -100,8 +99,8 @@ image. Until an option is available, unsupported calls stay on SciPy.
 |---|---|---|
 | P0 | Matching wheel and scalar contracts | Detect incompatible builds at load time. Verify fused Gaussian fixtures and retain typed scalar comparisons. |
 | P1 | Gaussian → Otsu → strict mask → labels and boxes | Expose existing kernels, add estimator semantics and signed labels. |
-| P1 | Large dense extrema and morphology, integer Sobel, typed outputs | Preserve the new whole-array API and add the cases below. |
-| P2 | Interpolation, transforms, remaining estimators, Gaussian derivatives and tensors | Match coordinates, precision, pass order and public output layout. |
+| P1 | Single-output Gaussian derivatives and targeted mixed precision | Avoid unused component volumes and conversion buffers. |
+| P2 | Interpolation, transforms, remaining estimators and tensor optimization | Match coordinates, precision, pass order and public output layout. |
 | P2 | Exact distance, peak selection, watershed and local thickness | Implement global algorithms with explicit memory bounds and passes. |
 | P3 | Blob detection, profiles, color, wider dtype and argument coverage | Close remaining image-library calls and test complete workflows. |
 
@@ -386,26 +385,30 @@ reversed dilation and typed subtraction. qim3d implements Boolean hats
 with XOR against opening or closing in the destination. Preserve the
 separate StackProcessing directional binary operators.
 
-**P1 · Dense rectangles.** Specialize `grey_plan` internally for size
-requests and all-true footprints. The current public 7³ UInt16 maximum
-and opening reached only 0.46× and 0.40× original qim3d on the M1.
-Avoid per-voxel enumeration and O(volume of footprint) offset arrays.
-Prefer separable sliding extrema with bounded line or plane scratch.
-Keep the same origin and mode in every axis, including even dilation,
-and extend the intermediate afresh between stages. Compare sides
-3, 5, 6, 7, 9 and 15, asymmetric rectangles, singleton axes and
-shifted origins against the existing plan and SciPy. Include setup,
-fresh and reused outputs, and peak scratch. Report the crossover on
-multiple CPUs before changing the automatic dispatch rule.
+**Delivered · Dense rectangles.** The current `grey_plan` dispatches full
+rectangles with any extent above three to a separable implementation.
+qim3d uses this in auto. Keep shifted and even supports, all five modes,
+bounded line scratch and the separate sparse kernel.
 
-**P1 · Output dtype and axes.** Extend the plans with optional
-`output_dtype=None, axes=None` and Gaussian with `axes=None` and a typed
-destination independent of source dtype. Start with UInt8 and UInt16 to
-Float32/64 and the reverse. Preserve output identity and typed stores
-between separable passes. Keep inputs borrowed, with no full-volume cast.
-Test fractional values near truncation, negative and reversed axes,
-per-axis mode sequences where accepted by SciPy, dtype-only requests
-and explicit output arrays. Use SciPy as oracle for each operation.
+**Revised · Dtype policy.** Retire the general `output_dtype` request.
+qim3d and NumPy own casts and output selection. Add native mixed pairs
+only for demonstrated precision or memory needs. The subsequent
+working tree already supplies mixed Gaussian smoothing for borrowed
+UInt8/16 YX or ZYX to Float32/64 with a single scratch line. qim3d
+detects the matching pair of adapter and library. Keep the unit impulse
+test at the center of a 9³ zero array with σ = 1. It gives about
+0.063494 in Float32. Filtering into UInt16 and then casting loses it.
+
+**P1 · Mixed Gaussian performance.** The new line passes reached 0.39×
+and 0.42× original qim3d for UInt16 to Float32 and Float64 respectively
+(M1, 64×96×128, σ = 1). Please profile unit-stride and strided axes,
+including boundary mapping. Preserve direct output, per-pass precision
+and bounded workspace. Compare with the same-type fast path and report
+both memory and speed. qim3d keeps these pairs in require mode for now.
+
+**In progress upstream · Axes.** The spatial working tree adds
+`axes=None` or selected axes to the existing plans. Test negative and reversed axes, per-axis mode sequences where
+accepted by SciPy, singleton dimensions and caller output identity.
 For non-flat 3D morphology also consider `grey_plan(..., structure=...)`
 with an additive or subtractive height at each active offset. Check
 asymmetric heights and unsigned extremes before enabling it.
@@ -423,23 +426,40 @@ after for bright backgrounds. Check this expression separately from
 ### Sobel magnitude
 
 ```text
-sobel_magnitude_into(src, out, work=None)
+sobel_magnitude_into(src, out, work=None, *, directional="wrap")
 ```
 
 **Delivered** for Float32/64 rank 2 and 3. Preserve reflected derivatives,
 unnormalized smoothing and typed directions. Check unit ramps (8 in 2D
 and 32 in 3D), constant and signed inputs, and degenerate dimensions.
 
-**P1 · Integer promotion.** Extend the same call for signed and unsigned
-8, 16 and 32 bit images. Wrap each typed directional pass, square and
-sum in the original dtype before applying NumPy-compatible sqrt.
-Write directly to the promoted output (UInt8 → Float16, UInt16 → Float32
-on this build). Test signed overflow, NaNs, ramp edges and dtype against
-the original qim3d expression. Keep bounded scratch and avoid materializing
-direction images. Keep the existing rank-specific axis rule and the separate `dask=True` behavior,
-including its failing NumPy conversion branch, with qim3d.
+**Delivered · Integer promotion.** The binding stores square roots
+directly into Float16/32/64 for signed and unsigned 8/16/32 bit inputs.
+Keep the explicit wrap and saturation variants for 32-bit directions.
+qim3d checks the installed SciPy build on tiny ramps once per 32-bit
+dtype. Document platform behavior to eventually retire this probe.
+
+### P1 · One Gaussian derivative destination
+
+Provide `gaussian_into(src, sigma, out, *, order=0, radius=None,
+scratch=None, mode="reflect", cval=0)` or an equivalent one-output
+operation. Start with one first partial on native C-order Float32/64
+YX and ZYX arrays in nearest and reflect modes. Preserve derivative
+sign, repeated edge taps, per-axis sigma, explicit radii, typed ZYX
+intermediates and the sampled derivative definition. Extend to mixed
+orders separately. Accept read-only sources and disjoint same-type
+outputs. Use the existing Gaussian workspace bound. Test signed ramps,
+impulses, physical edges and per-axis orders against SciPy within 2e-5
+(Float32) or 1e-10 (Float64) on normalized images. Verify output identity
+and no unused gradient images. The current three-component binding works
+for a whole gradient but would allocate two unnecessary volumes for
+`filters.gaussian(..., order=(1, 0, 0))`.
 
 ## P2 · Geometry and resampling
+
+The spatial working tree adds sampling, labeling, boxes and EDT calls.
+The following sections describe acceptance targets. These newer calls
+still need a separate integration review.
 
 ```text
 zoom_plan(input_shape, output_shape, dtype, order, mode, cval, grid_mode) -> plan
@@ -476,9 +496,6 @@ random plane selection in qim3d.
 threshold_from_counts(method, counts, centers) -> float
 threshold_samples(method, src, step, work) -> float
 positive_stats(src, mask=None) -> (count, mean, centered_sum)
-gaussian_axis_plan(dtype, axis, sigma, radius, order, mode) -> plan
-tensor_plan(dtype, sigma, rho, full) -> plan
-tensor.apply_into(src, values, vectors, work)
 ```
 
 * Cover `isodata`, `li`, `mean`, `minimum`, `triangle` and `yen` in
@@ -494,66 +511,29 @@ tensor.apply_into(src, values, vectors, work)
   selection warnings and NaNs. Existing sample variance is insufficient.
   Test [−1,0,2,4] → mean 3, std 1 and masked-out positives. Use constant
   state per worker and a tested merge order.
-* Start with Float32/64 Gaussian orders 0 and 1 in nearest and reflect
-  modes, then additional orders, active axes in requested order, skipped
-  axes and typed intermediates. Reuse plans across calls. Pin correlation
-  direction with an impulse and signed ramp. The current zero-exterior
-  StackProcessing axis passes and finite differences are distinct.
-* For 3D structure tensors use the pinned structure-tensor 0.3.4 path.
-  Compute X, Y, Z Gaussian derivatives at sigma, then smooth the six
-  products at rho, nearest boundaries at each stage, truncate 4. Defaults
-  are 1 and 6. Keep the StackProcessing zero-exterior plan available.
-  Per-axis source support grows by both radii.
-* The six tensor components are private. Let Rust choose their order and
-  layout for simplicity, throughput and peak memory. Prefer constructing
-  and diagonalizing the tensor in one native call per volume, writing
-  eigenpairs directly into the final destinations. Bound intermediate storage
-  internally and publish typed workspace counts. If
-  separate stages need different component orders, remap references or
-  indices without copying pixels. Check that the smallest-vector path
-  avoids allocating a full-volume basis or six full-volume tensor fields.
-* qim3d owns the conversion of nonfloating input to Float32, optional
-  seed-0 uniform noise in [0, 1e-10) and resulting Float64 promotion.
-  Preserve the random sequence. Until verified,
-  keep perturbed inputs on the reference path. Write ascending eigenvalues
-  (3,Z,Y,X), smallest vector (3,Z,Y,X) or full basis (3,3,Z,Y,X). Permit
-  separate output component views. Test constant inputs, noise on/off,
-  anisotropic ramps, near-ties and the original basis axis order. Check
-  eigen-equations and projectors for diagnostics. Public sign, ordering,
-  degeneracy and NaN behavior must also agree before dispatch.
+### Delivered analysis and remaining tensor work
 
-### P2 · Share smoothing across gradient components
+The whole-array Python API now supplies `gradient_into` (sampled,
+three-point and extended five-point derivatives), `hessian_into` and
+`tensor_plan(dtype, sigma, rho, full=False, *, method="centered4")`.
+qim3d uses `method="gaussian"` for its explicit native structure tensor.
+This keeps sampled nearest-edge derivatives. The five-point comparison
+runs privately. Preserve the existing shared smoothing and bounded
+workspace for centered methods. Keep the XYZ vector components and
+eigenvector-first public basis. Internal product order is private.
 
-Benchmark shared Gaussian smoothing for the gradient and structure
-tensor plans. StackProcessing already uses this strategy internally.
-Smooth once at σ, then form all three centered differences from the
-same smoothed samples. For tensor analysis consume each gradient
-immediately to form the six products and integrate at ρ. A common sign
-reversal cancels in the outer product. For an exposed gradient, a
-positive unit ramp must give +1 along its axis.
-
-* Proposed whole-array calls are `gradient_into(src, sigma, out, *,
-  method, mode="nearest", work=None)` and
-  `tensor_plan(dtype, sigma, rho, full, *, method="gaussian")`.
-  Compare `method="centered"` with the sampled Gaussian derivative
-  (`"gaussian"`). Use 3D Float32/64, borrowed ZYX sources and disjoint
-  same-dtype destinations. For gradient output accept three caller-owned
-  component views in Z, Y, X order. Keep tensor intermediates private.
-* Use nearest extension at both smoothing and differencing for the
-  comparison. The stencil is (next − previous) / 2 in voxel units.
-  Keep three smoothed XY planes internally for Z differences. Include
-  one extra source neighbor beyond the Gaussian radius. Report workspace,
-  peak memory and whole-call speedup over the original qim3d workflow.
-  No Python plane calls or extra full-volume smoothed image.
-* Measure accuracy separately from roundoff. On a Float64 unit step at
-  index 64 of 129 samples, SciPy 1.18.1 with nearest edges and truncate 4
-  gave peak response 0.363785 at σ = 1 for order 1 and 0.320457 for
-  smoothing followed by centered differences. The shortfall was 11.9%
-  at σ = 1 and 3.8% at σ = 2. Compare gradient direction on oblique
-  patterns, then eigenvalues and orientation on fibers at several scales.
-  Report near-degenerate cases separately. Preserve the existing
-  `filters.gaussian(order=...)` semantics. Decide on tensor dispatch
-  from orientation and eigenvalue evidence before changing the default.
+**P2 · Tensor performance and degenerate cases.** Keep
+`plan.apply_into(src, values, vectors, work=None)` on borrowed Float32/64
+ZYX inputs with separate output components, ascending eigenvalues and
+no six-volume temporary. Profile integration and diagonalization. Test
+both basis sizes with seeded noise on and off, constant fields,
+axis-aligned ramps, oblique fibers, repeated eigenvalues and near ties.
+For separated eigenvalues check projectors, residuals and public signs.
+For ties and zero components document how to obtain structure-tensor
+0.3.4's NaN and basis conventions if feasible. Its constant-field result
+can contain NaNs where Rust returns a finite basis. Benchmark against
+original qim3d including output allocation. Automatic dispatch remains
+on the reference path because of these differences and current timing.
 
 ## P2 · Global segmentation and thickness
 

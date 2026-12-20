@@ -1,10 +1,12 @@
 # Can ChunkProcessing handle qim3d's image processing?
 
-**Update for the 20 December 2026 working tree at `81f978d`.** The
+**Update for the 20 December 2026 release build at `b4f0f3e`.** The
 [current integration](CHUNKPROCESSING.md) includes the new array filters.
 Eligible calls to threshold, min, max, median, Gaussian, Sobel, background
 estimation and all six flat grayscale operations run with SciPy blocked.
-Keep large dense extrema and morphology on the original path in auto.
+Automatic dispatch includes large rectangles and promoted integer Sobel.
+For 32-bit Sobel, qim3d probes the installed SciPy overflow behavior
+when available. The explicit native tensor route uses sampled derivatives.
 The binding releases the GIL.
 See [new measurements](CHUNKPROCESSING_RESULTS.md) and the
 [handover](CHUNKPROCESSING_REQUIREMENTS.md) for the next steps.

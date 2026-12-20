@@ -433,8 +433,11 @@ def gaussian(
     A single nearest, constant, mirror or wrap mode is also supported. Fused arithmetic can change integer values
     slightly compared with SciPy, especially near a threshold.
 
-    Other calls use `scipy.ndimage.gaussian_filter` or, with `dask=True`,
-    `dask_image.ndfilters.gaussian_filter`.
+    In require mode, a compatible binding can also smooth UInt8 and
+    UInt16 into Float32 or Float64, preserving fractions between passes.
+    Automatic selection keeps the faster SciPy path for these conversions.
+    Derivatives use `scipy.ndimage.gaussian_filter` in automatic mode.
+    With `dask=True`, qim3d uses `dask_image.ndfilters.gaussian_filter`.
 
     Args:
         volume (np.ndarray): The input 2D image or 3D volume.
@@ -476,8 +479,9 @@ def sobel(vol: np.ndarray, dask: bool = False):
     Computes the magnitude of the intensity gradient using the Sobel operator to detect edges.
 
     ChunkProcessing uses reflected boundaries and unnormalized smoothing
-    for Float32 and Float64. This preserves the scale of qim3d gradients
-    even when a zero-exterior variant would cost less at the edges.
+    to preserve qim3d's gradient scale. For integer inputs the directions,
+    squares and sum keep their integer precision before NumPy's square-root
+    promotion. A compatible 32-bit directional store may require saturation.
 
     This function approximates the gradient of the image intensity function. It applies the Sobel filter along each axis independently (Gx, Gy, Gz) and computes the Euclidean magnitude (sqrt(Gx^2 + Gy^2 + Gz^2)). High values in the output correspond to regions with sharp intensity changes, effectively highlighting boundaries and edges within the volume.
 
@@ -604,8 +608,8 @@ def maximum(
     """
     Applies a maximum filter (grayscale dilation) to the input volume.
 
-    qim3d keeps reflected edges by default. For large dense rectangles
-    automatic selection prefers SciPy's separable implementation.
+    qim3d keeps reflected edges by default. ChunkProcessing uses separable
+    passes for dense rectangles with a side longer than three.
 
     This operation replaces the value of each voxel with the maximum value found within its defined neighborhood. It results in the expansion (dilation) of bright regions and the erosion of dark regions. It is commonly used for finding local peaks, reducing salt noise (dark spots in bright regions), or as the first step in morphological gradients.
 
@@ -665,8 +669,8 @@ def minimum(
     """
     Applies a minimum filter (grayscale erosion) to the input volume.
 
-    qim3d keeps reflected edges by default. For large dense rectangles
-    automatic selection prefers SciPy's separable implementation.
+    qim3d keeps reflected edges by default. ChunkProcessing uses separable
+    passes for dense rectangles with a side longer than three.
 
     This operation replaces the value of each voxel with the minimum value found within its defined neighborhood. It results in the erosion of bright regions and the expansion (dilation) of dark regions. It is commonly used to remove salt noise (isolated bright pixels), darken the overall image, or separate touching objects in bright foregrounds.
 

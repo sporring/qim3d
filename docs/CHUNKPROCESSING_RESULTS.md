@@ -1,5 +1,92 @@
 # ChunkProcessing experiment
 
+## Dense rectangles, integer Sobel and tensors · 20 December 2026
+
+Compared the public calls in unmodified qim3d 1.7.0 (`6bebbc4`) with
+`5671d72` plus this change using `QIM3D_BACKEND=require` and an isolated
+release build of ChunkProcessing `b4f0f3e`. All 17 filter and morphology
+outputs matched exactly on these inputs. The tensor comparison uses
+the numerical checks below. Each measured route entered the expected
+native symbol exactly once in a separate validation call.
+
+| Operation | Speedup over original qim3d |
+|---|---:|
+| Maximum 5³ | 2.73× |
+| Maximum 6³ | 2.69× |
+| Maximum 7³ | 2.76× |
+| Maximum 9³ | 2.68× |
+| Opening 7³ | 2.34× |
+| Sobel UInt16 | 1.22× |
+| Sobel Float32 | 1.37× |
+| Structure tensor, default options | 0.66× |
+
+**Automatic selection** now includes dense rectangles on the current
+binding. Large UInt16 boxes used at most 1,536 bytes of line scratch on
+the 64×96×128 input. The older 125-entry cutoff remains only for legacy
+adapters. Integer Sobel writes directly into the promoted result with
+no directional volumes. The local SciPy 1.18.1 build saturated 32-bit
+directional stores. It wrapped 8-bit and 16-bit directions.
+
+**Structure tensor** remains opt-in via `QIM3D_BACKEND=require`. The
+native sampled method took longer but reduced peak traced allocations
+from 38.53 to 15.99 MiB on a 48×64×96 Float64 input. This measures a
+separate warm call with tracemalloc, including NumPy buffers. It excludes
+private native allocations and does not measure process RSS. Output
+arrays account for 13.5 MiB. Both public calls used σ = 1, ρ = 6,
+seeded noise and the smallest eigenvector. The reference package was
+structure-tensor 0.3.4. Every eigenvalue passed absolute and relative
+tolerances of 1e-10. The absolute dot product of each vector pair
+was within 1e-7 of one. Constant inputs without noise can produce
+different bases or NaNs. See the [analysis contract](CHUNKPROCESSING.md#gaussian-derivatives-and-structure-tensors).
+
+[Raw timing data](chunkprocessing-analysis.csv) include these 18 cases
+under `b4f0f3e` and an additional run under `spatial-preview`.
+The [script](../scripts/benchmark_array_filters.py) uses the machine,
+seed, single-worker limits, filter inputs and paired timing method
+described in the earlier run below. The tensor input is the next
+standard normal Float64 draw after the two filter inputs. Each call
+allocates new output. Exclude two warm-up rounds and divide the original
+median by the native median over ten alternating rounds. See
+[reproduction commands](CHUNKPROCESSING.md#local-reproduction-and-status).
+
+### Mixed Gaussian preview
+
+The subsequent uncommitted spatial working tree based on `b4f0f3e`
+added direct mixed Gaussian passes. The second release build used
+an isolated snapshot of that tree. Its Python `_native.py` SHA-256 was
+`f4461bc9234d9351895d49f934f7a0069245b09e54dc6c2331e3365fdaacde85`.
+The neighboring checkout continued to change during testing.
+
+| Gaussian, σ = 1 | Speedup over original qim3d | Pixel scratch |
+|---|---:|---:|
+| UInt16 → Float32 | 0.39× | 512 bytes |
+| UInt16 → Float64 | 0.42× | 1,024 bytes |
+
+The same paired protocol with `--mixed` compared both full floating
+outputs to original qim3d at absolute and relative tolerances 1e-6 and
+1e-10 respectively. The line kernels preserve fractional values without
+a cast volume. These timings favor the original path in auto. Require
+mode uses the new kernel if present and rejects the unsupported pair
+before allocating output on the earlier release.
+
+### Verification with the analysis binding
+
+| Targeted run | Result |
+|---|---|
+| Filters, morphology, operations and tensor tests with native checks enabled | 210 passed on each build |
+| Strict native and existing public tests on the spatial preview | 171 passed |
+| Original backend, existing public tests | 21 passed |
+| No adapter or library configured | 61 passed, 149 skipped |
+
+These runs overlap. The mixed Gaussian tests assert rejection on the
+earlier adapter and native execution on the preview. All used `--confcutdir=tests/filters` to skip the
+unrelated dataset fixture that requires nibabel. A separate local sweep
+passed 6,330 exact full-output comparisons with SciPy for integer Sobel,
+extrema and 3D morphology. It covered nine dtypes across the sweep,
+five boundary modes, shifted origins, singleton dimensions and supports
+larger than the image. A matched older binding retained its supported
+subset. The new adapter rejected an old library at load time.
+
 ## Whole-array filters and morphology · 20 December 2026
 
 Speedup is the median time of **unmodified qim3d 1.7.0** (`6bebbc4`)
@@ -29,12 +116,10 @@ included in each timed call.
 | Maximum 7³ | 0.46× | 0 |
 | Maximum 9³ | 0.20× | 0 |
 
-**Dispatch decision.** Full rectangles become expensive as the offset
-count increases. Auto keeps dense extrema and grayscale operations
-above 125 entries on the original path. This is a provisional M1
-heuristic extrapolated from UInt16 cubes. Sparse footprints and median
-keep native eligibility. The 7³ and 9³ measurements above force Rust.
-See the [request for separable rectangles](CHUNKPROCESSING_REQUIREMENTS.md#delivered-plans-and-remaining-work).
+**Historical decision.** This earlier build enumerated offsets for full
+rectangles. Its 125-entry cutoff applied to dense extrema and grayscale
+operations in auto. The 7³ and 9³ measurements above forced Rust.
+The separable implementation supersedes this cutoff on current builds.
 
 The scratch column counts typed workspace from the adapter contract.
 Each XY plane is 24 KiB for UInt16. Exclude output (1.5 MiB for UInt16,

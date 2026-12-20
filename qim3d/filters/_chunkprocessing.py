@@ -1,5 +1,6 @@
 """Private adapter for the optional ChunkProcessing CPU binding."""
 
+import inspect
 import logging
 import math
 import os
@@ -15,6 +16,12 @@ def backend():
     if mode not in ("auto", "original", "require"):
         raise ValueError("QIM3D_BACKEND must be original, auto or require")
     return mode
+
+
+def _has_analysis_api(adapter):
+    # The array-analysis release introduced rectangles, promoted Sobel
+    # and the derivative API together, without changing the ABI number.
+    return hasattr(adapter, "tensor_plan")
 
 
 @lru_cache(maxsize=1)
@@ -33,6 +40,16 @@ def _load(path):
         for name in ("threshold_into", "_TYPES", "_threshold_name")
     ):
         return None, None
+    if _has_analysis_api(_native) and not all(
+        hasattr(_native, name)
+        for name in (
+            "gradient_into",
+            "hessian_into",
+            "sobel_magnitude_into",
+            "grey_plan",
+        )
+    ):
+        return None, None
     for kind in _native._TYPES.values():
         ops = ["maximum", "minimum", "median"]
         if kind != "mask":
@@ -43,6 +60,14 @@ def _load(path):
                 ops.append("gaussian_mode")
             if kind in ("f32", "f64"):
                 ops.append("sobel")
+        if _has_analysis_api(_native):
+            ops.append("rectangle")
+            if kind in ("f32", "f64"):
+                ops.append("analysis")
+            elif kind != "mask":
+                ops.append("sobel")
+                if kind in ("i32", "u32"):
+                    ops.append("sobel_saturate")
         for op in ops:
             if not hasattr(lib, f"cp_v1_{op}_volume_{kind}"):
                 return None, None
@@ -75,6 +100,12 @@ def _compatible_values(src, operation):
     if operation == "gaussian" and src.dtype == np.float64:
         if max(-low, high) > np.finfo(np.float64).max / 4:
             return False
+    if operation in ("gradient", "hessian", "structure_tensor"):
+        # Allow room for derivative taps, and for products in the tensor.
+        bound = float(np.finfo(src.dtype).max)
+        if operation == "structure_tensor":
+            bound = math.sqrt(bound)
+        return max(-low, high) <= bound / 16
     if low <= 0 <= high:
         # IEEE negative zero is the minimum signed integer bit pattern.
         bits = src.view(np.int32 if src.itemsize == 4 else np.int64)
@@ -92,15 +123,53 @@ def _unsupported(selection, operation):
     return NotImplemented
 
 
-def _dispatch(selection, operation, src, *args, out=None, plan=None, **kwargs):
+def _binding(selection, operation):
     adapter, lib = _load(os.getenv("CHUNKPROCESSING_LIB"))
     if lib is None:
         if selection == "require":
             raise RuntimeError("ChunkProcessing binding or library unavailable")
         _logger.debug("%s fallback: ChunkProcessing unavailable", operation)
-        return NotImplemented
+    return adapter, lib
 
+
+def _large_box(plan):
+    # Older plans enumerate every offset. Preserve their measured crossover
+    # only for matched legacy installations without separable rectangles.
+    fp = plan["footprint"]
+    if fp is None:
+        return math.prod(map(int, plan["size"])) > 125
+    return fp.size > 125 and fp.all()
+
+
+@lru_cache(maxsize=1)
+def _mixed_gaussian(call, lib):
+    # The ordered line ABI and the axes keyword were introduced together.
+    # An older adapter can load a newer library and still reject mixed pairs.
+    return (
+        all(
+            hasattr(lib, f"cp_v1_gaussian_lines_{src}_{dst}")
+            for src in ("u8", "u16")
+            for dst in ("f32", "f64")
+        )
+        and "axes" in inspect.signature(call).parameters
+    )
+
+
+def _dispatch(
+    selection, operation, src, *args, out=None, plan=None, dtype=None, **kwargs
+):
+    adapter, lib = _binding(selection, operation)
+    if lib is None:
+        return NotImplemented
     if plan is not None:
+        if (
+            selection == "auto"
+            and operation != "median"
+            and not _has_analysis_api(adapter)
+            and _large_box(plan)
+        ):
+            _logger.debug("%s fallback: legacy dense plan", operation)
+            return NotImplemented
         name = "median_plan" if operation == "median" else "grey_plan"
     elif operation == "gaussian":
         # The older explicit-handle adapter supports reflection only.
@@ -122,10 +191,22 @@ def _dispatch(selection, operation, src, *args, out=None, plan=None, **kwargs):
             # with its own exception types. No image has been passed yet.
             return _unsupported(selection, operation)
 
-    if out is None:
-        out = np.empty(
-            src.shape, dtype=np.bool_ if operation == "threshold" else src.dtype
-        )
+    if dtype is None:
+        dtype = np.bool_ if operation == "threshold" else src.dtype
+    elif dtype != src.dtype and not _mixed_gaussian(call, lib):
+        return _unsupported(selection, operation)
+    if operation == "sobel" and src.dtype.kind in "iu":
+        if not _has_analysis_api(adapter):
+            return _unsupported(selection, operation)
+        dtype = np.sqrt.resolve_dtypes((src.dtype, None))[1]
+        if src.itemsize == 4:
+            policy = _sobel_policy(src.dtype)
+            if policy is None:
+                return _unsupported(selection, operation)
+            kwargs["directional"] = policy
+    # Allocate only after confirming the requested dtype pair is supported.
+    if not isinstance(out, np.ndarray):
+        out = np.empty(src.shape, dtype=dtype)
     dst = out
     # General plans and Sobel need the true rank. Legacy fast paths use ZYX.
     if plan is None and operation not in ("threshold", "sobel") and src.ndim == 2:
@@ -177,9 +258,31 @@ def threshold(a, level):
     return _dispatch(mode, "threshold", a, level)
 
 
+def _output_dtype(a, out):
+    """Resolve eligible dtype requests without allocating or coercing images."""
+    if out is None:
+        return a.dtype
+    if isinstance(out, (np.dtype, type, str)):
+        try:
+            dtype = np.dtype(out)
+        except (TypeError, ValueError):
+            return None
+        # SciPy rejects Boolean strings even though it accepts np.bool_.
+        if dtype.metadata is not None or (isinstance(out, str) and dtype.kind == "b"):
+            return None
+        return dtype
+    if (
+        _dense(out)
+        and out.shape == a.shape
+        and out.flags.writeable
+        and not np.shares_memory(a, out)
+    ):
+        return out.dtype
+    return None
+
+
 def _volume(a, dask, kwargs):
     boundary = kwargs.get("mode", "reflect")
-    out = kwargs.get("output")
     return (
         dask is False
         and type(boundary) is str
@@ -190,16 +293,6 @@ def _volume(a, dask, kwargs):
         and (
             (a.dtype.kind in "biu" and a.itemsize <= 4)
             or a.dtype in (np.float32, np.float64)
-        )
-        and (
-            out is None
-            or (
-                _dense(out)
-                and out.dtype == a.dtype
-                and out.shape == a.shape
-                and out.flags.writeable
-                and not np.shares_memory(a, out)
-            )
         )
     )
 
@@ -237,9 +330,13 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     ):
         return _unsupported(selection, operation)
 
+    out = kwargs.get("output")
+    dtype = _output_dtype(a, out)
+    # np.dtype("float64") compares equal to None.
+    if dtype is None or dtype != a.dtype:
+        return _unsupported(selection, operation)
     origin = kwargs.get("origin", 0)
     boundary = kwargs.get("mode", "reflect")
-    out = kwargs.get("output")
     cval = kwargs.get("cval", 0)
     if "cval" in kwargs and not _rank_constant(a.dtype, cval):
         return _unsupported(selection, operation)
@@ -289,17 +386,6 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     ):
         return _unsupported(selection, operation)
 
-    # Large full rectangles are separable in SciPy. General native plans
-    # currently materialize and visit every offset (see the paired timings).
-    if (
-        selection == "auto"
-        and operation != "median"
-        and math.prod(map(int, shape)) > 125
-        and (footprint is None or footprint.all())
-    ):
-        _logger.debug("%s fallback: large dense neighborhood", operation)
-        return NotImplemented
-
     plan = dict(size=size, footprint=footprint, origin=origin, mode=boundary, cval=cval)
     return _dispatch(selection, operation, a, out=out, plan=plan)
 
@@ -336,13 +422,42 @@ def tophat(volume, radius, background, dask):
     return result
 
 
+@lru_cache(maxsize=2)
+def _sobel_policy(dtype):
+    """Match the installed SciPy build's 32-bit directional stores."""
+    try:
+        from scipy.ndimage import sobel as direction
+    except ImportError:
+        return "wrap"
+    # Two opposed steps. Smoothing on the singleton axis multiplies by
+    # four, overflowing both signed and unsigned 32-bit destinations.
+    steps = np.array([[0], [2**30 + 1]], dtype=dtype)
+    up = int(direction(steps, 0)[0, 0])
+    down = int(direction(steps[::-1], 0)[0, 0])
+    limits = np.iinfo(dtype)
+    if (up, down) == (limits.max, limits.min):
+        return "saturate"
+    if (up, down) == (4, -4 if dtype.kind == "i" else 2**32 - 4):
+        return "wrap"
+    return None
+
+
 def sobel(a, dask):
     selection = backend()
     if selection == "original":
         return NotImplemented
-    if not _volume(a, dask, {}) or a.dtype.kind != "f":
+    if not _volume(a, dask, {}) or a.dtype.kind == "b":
         return _unsupported(selection, "sobel")
-    return _dispatch(selection, "sobel", a)
+    out = _dispatch(selection, "sobel", a)
+    if (
+        out is not NotImplemented
+        and a.dtype.kind == "i"
+        and np.geterr()["invalid"] != "ignore"
+        and np.isnan(out.min())
+    ):
+        # Preserve NumPy's warning or exception for a wrapped negative sum.
+        np.sqrt(out.dtype.type(-1))
+    return out
 
 
 def _gaussian_axes(ndim, axes):
@@ -388,9 +503,22 @@ def gaussian(a, sigma, dask, kwargs):
         and -np.finfo(np.float64).max / 4 <= cval <= np.finfo(np.float64).max / 4
     ):
         return _unsupported(selection, "gaussian")
+    dtype = _output_dtype(a, kwargs.get("output"))
+    # Mixed line passes preserve precision but are slower than the
+    # original filter. Enable them only for explicit native execution.
+    if dtype is None or (
+        dtype != a.dtype
+        and not (
+            selection == "require"
+            and a.dtype in (np.uint8, np.uint16)
+            and dtype in (np.float32, np.float64)
+            and any(s > 1e-15 for s in sigmas)
+        )
+    ):
+        return _unsupported(selection, "gaussian")
     if boundary == "constant":
         # Rust saturates integer stores. SciPy may wrap an out-of-range constant.
-        limits = np.iinfo(a.dtype) if a.dtype.kind in "iu" else np.finfo(a.dtype)
+        limits = np.iinfo(dtype) if dtype.kind in "iu" else np.finfo(dtype)
         if not limits.min <= cval <= limits.max:
             return _unsupported(selection, "gaussian")
     if radius is not None:
@@ -416,7 +544,84 @@ def gaussian(a, sigma, dask, kwargs):
         "gaussian",
         a,
         tuple(values),
+        dtype=dtype,
         out=kwargs.get("output"),
         radius=None if radius is None else tuple(radii),
         **options,
     )
+
+
+def _analysis_binding(a, sigma, method, operation):
+    selection = backend()
+    if selection == "original":
+        return NotImplemented
+    if not (
+        _dense(a)
+        and a.ndim == 3
+        and a.size
+        and a.dtype in (np.float32, np.float64)
+        and type(sigma) in (float, int)
+        and 0 <= sigma < 2**60
+        and method in ("gaussian", "centered", "centered4")
+        and (method != "gaussian" or sigma > 1e-15)
+    ):
+        return _unsupported(selection, operation)
+    adapter, lib = _binding(selection, operation)
+    if lib is None:
+        return NotImplemented
+    if not _has_analysis_api(adapter) or not _compatible_values(a, operation):
+        return _unsupported(selection, operation)
+    return adapter, lib
+
+
+def _derivatives(a, sigma, out, *, method, operation):
+    binding = _analysis_binding(a, sigma, method, operation)
+    if binding is NotImplemented:
+        return NotImplemented
+    adapter, lib = binding
+    components = 3 if operation == "gradient" else 6
+    if not (
+        _dense(out)
+        and out.shape == (components, *a.shape)
+        and out.dtype == a.dtype
+        and out.flags.writeable
+        and not np.shares_memory(a, out)
+    ):
+        return _unsupported(backend(), operation)
+    if operation == "gradient":
+        result = adapter.gradient_into(
+            lib, a, sigma, out, method=method, mode="nearest"
+        )
+    else:
+        result = adapter.hessian_into(lib, a, sigma, out, mode="nearest")
+    if result is not out:
+        raise RuntimeError("ChunkProcessing returned an unexpected destination")
+    return out
+
+
+def gradient(a, sigma, out, *, method):
+    """Write all three ZYX components with sampled or centered derivatives."""
+    return _derivatives(a, sigma, out, method=method, operation="gradient")
+
+
+def hessian(a, sigma, out):
+    """Write ZZ, ZY, ZX, YY, YX and XX after shared Gaussian smoothing."""
+    return _derivatives(a, sigma, out, method="centered", operation="hessian")
+
+
+def tensor(a, sigma, rho, *, full, method):
+    """Compute eigenpairs directly from one borrowed ZYX image."""
+    binding = _analysis_binding(a, sigma, method, "structure_tensor")
+    if binding is NotImplemented:
+        return NotImplemented
+    adapter, lib = binding
+    if not (type(rho) in (int, float) and 0 <= rho < 2**60 and type(full) is bool):
+        return _unsupported(backend(), "structure_tensor")
+    plan = adapter.tensor_plan(lib, a.dtype, sigma, rho, full=full, method=method)
+    values = np.empty((3, *a.shape), dtype=a.dtype)
+    vectors = np.empty((3, *values.shape) if full else values.shape, dtype=a.dtype)
+    val, vec = plan.apply_into(a, values, vectors)
+    if val is not values or vec is not vectors:
+        raise RuntimeError("ChunkProcessing returned unexpected tensor destinations")
+    _logger.debug("structure_tensor executed by ChunkProcessing (%s)", method)
+    return values, vectors

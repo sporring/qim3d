@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tracemalloc
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -222,6 +223,8 @@ b = filters.sobel(filters.gaussian(filters.median(a, 2), 1, mode="nearest"))
 assert b.shape == a.shape
 assert morphology.white_tophat(a, 2).shape == a.shape
 assert filters.tophat(a, radius=1).shape == a.shape
+assert filters.sobel(a.astype(np.uint16)).dtype == np.float32
+assert filters.sobel(a.astype(np.uint32)).dtype == np.float64
 assert "scipy.ndimage" not in sys.modules
 """
     subprocess.run([sys.executable, "-B", "-c", script], check=True)
@@ -238,12 +241,15 @@ def test_no_extra_pixel_buffer(native, dtype):
         (filters.Threshold(1), a.size),
         (filters.Median(2, output=dst), 8 * a.itemsize),
         (lambda x: morphology.opening(x, 3, output=dst), 3 * a[0].nbytes),
-        (
-            filters.Sobel() if a.dtype.kind == "f" else filters.Tophat(radius=1),
-            a.nbytes + (0 if a.dtype.kind == "f" else 3 * a[0].nbytes),
-        ),
+        (filters.Tophat(radius=1), a.nbytes + 3 * a[0].nbytes),
         (filters.Maximum(3), a.nbytes),
         (filters.Maximum(3, output=dst), 0),
+        (filters.Maximum(9, output=dst), 6 * max(a.shape) * a.itemsize),
+        (
+            lambda x: morphology.opening(x, 15, output=dst),
+            6 * max(a.shape) * a.itemsize,
+        ),
+        (filters.Sobel(), a.size * np.sqrt.resolve_dtypes((a.dtype, None))[1].itemsize),
         (filters.Minimum(3), a.nbytes),
         (filters.Median(3, output=dst), 0),
         (filters.Gaussian(1, output=dst), 2 * a[0].nbytes),
@@ -516,11 +522,12 @@ def test_general_neighborhoods(native, shape, mode):
             fn = getattr(filters, name.title())(output=out, **support, **opts)
             ref = getattr(ndimage, name + "_filter")
             expected = ref(src, **support, **opts)
-            with patch.object(
-                lib,
-                "cp_v1_neighborhood_volume_u16",
-                wraps=lib.cp_v1_neighborhood_volume_u16,
-            ) as call:
+            symbol = (
+                "cp_v1_rectangle_volume_u16"
+                if name != "median" and support.get("size") == sizes
+                else "cp_v1_neighborhood_volume_u16"
+            )
+            with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as call:
                 assert fn(src) is out
                 call.assert_called_once()
                 args = call.call_args.args
@@ -558,7 +565,7 @@ def test_grey_operations(native, mode):
         np.testing.assert_array_equal(a, before)
     a = np.arange(105, dtype=np.uint16).reshape(3, 5, 7)
     with patch.object(
-        lib, "cp_v1_neighborhood_volume_u16", wraps=lib.cp_v1_neighborhood_volume_u16
+        lib, "cp_v1_rectangle_volume_u16", wraps=lib.cp_v1_rectangle_volume_u16
     ) as call:
         result = morphology.opening(a, (2, 3, 4), mode=mode)
         call.assert_called_once()
@@ -674,3 +681,135 @@ def test_large_rectangles_and_sparse_footprints(native, monkeypatch):
             filters.maximum(a, footprint=fp), ndimage.maximum_filter(a, footprint=fp)
         )
         call.assert_called_once()
+
+
+@pytest.mark.parametrize("dtype", ["i1", "u1", "i2", "u2", "i4", "u4"])
+@pytest.mark.parametrize("shape", [(2, 1), (7, 9), (4, 5, 7)])
+def test_integer_sobel(native, dtype, shape):
+    _, lib = native
+    info = np.iinfo(dtype)
+    a = np.random.default_rng(42).integers(
+        info.min, info.max, shape, dtype=dtype, endpoint=True
+    )
+    a.flags.writeable = False
+    before = a.copy()
+    with np.errstate(invalid="ignore"):
+        expected = np.sqrt(sum(ndimage.sobel(a, i) ** 2 for i in range(a.ndim)))
+        symbol = f"cp_v1_sobel_volume_{dtype[0]}{info.bits}"
+        symbols = [symbol]
+        if info.bits == 32:
+            symbols.append(symbol.replace("sobel_", "sobel_saturate_"))
+        with ExitStack() as stack:
+            calls = [
+                stack.enter_context(patch.object(lib, sym, wraps=getattr(lib, sym)))
+                for sym in symbols
+            ]
+            out = filters.Sobel()(a)
+            assert sum(spy.call_count for spy in calls) == 1
+            call = next(spy for spy in calls if spy.called)
+    assert call.call_args.args[3:7] == (a.ctypes.data, a.size, a.ndim, out.ctypes.data)
+    np.testing.assert_array_equal(out, expected, strict=True)
+    np.testing.assert_array_equal(a, before)
+
+
+def test_signed_sobel_errstate(native):
+    src = np.array([[0, 3]], dtype=np.int8)
+    with np.errstate(invalid="raise"), pytest.raises(FloatingPointError):
+        filters.sobel(src)
+    with pytest.warns(RuntimeWarning, match="sqrt"):
+        assert np.isnan(filters.sobel(src)).all()
+
+
+@pytest.mark.parametrize("output", [np.uint16, np.dtype("u2"), "uint16"])
+def test_dtype_specification(native, output):
+    from qim3d import morphology
+
+    a = np.arange(105, dtype="u2").reshape(3, 5, 7)
+    for fn, ref in [
+        (filters.maximum, ndimage.maximum_filter),
+        (filters.minimum, ndimage.minimum_filter),
+        (filters.median, ndimage.median_filter),
+        (filters.gaussian, ndimage.gaussian_filter),
+        (morphology.opening, ndimage.grey_opening),
+    ]:
+        result = fn(a, 2, output=output)
+        assert not np.shares_memory(a, result)
+        np.testing.assert_array_equal(result, ref(a, 2, output=output), strict=True)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_auto_rectangles(native, monkeypatch, mode):
+    from qim3d import morphology
+    from qim3d.morphology import _common_morphologies
+
+    _, lib = native
+    monkeypatch.delenv("QIM3D_BACKEND")
+    a = np.random.default_rng(17).integers(65536, size=(5, 7, 11), dtype="u2")
+    out = np.empty_like(a)
+    shape = (6, 9, 7)
+    kw = dict(origin=(-1, 2, 1), mode=mode, cval=7)
+    for name, ref in {
+        "maximum": "maximum_filter",
+        "minimum": "minimum_filter",
+        **GREY,
+    }.items():
+        fn = getattr(morphology if name in GREY else filters, name)
+        expected = getattr(ndimage, ref)(a, size=shape, **kw)
+        with (
+            patch.object(
+                lib, "cp_v1_rectangle_volume_u16", wraps=lib.cp_v1_rectangle_volume_u16
+            ) as call,
+            patch.object(
+                _common_morphologies,
+                "_create_kernel",
+                side_effect=AssertionError("allocated a dense footprint"),
+            ),
+        ):
+            assert fn(a, shape, output=out, **kw) is out
+            call.assert_called_once()
+            assert call.call_args.args[-1] <= 6 * max(a.shape)
+        np.testing.assert_array_equal(out, expected, strict=True)
+
+
+@pytest.mark.parametrize("shape", [(7, 9), (3, 7, 9)])
+@pytest.mark.parametrize("src_type", ["u1", "u2"])
+@pytest.mark.parametrize("dst_type,tol", [("f4", 1e-6), ("f8", 1e-10)])
+def test_mixed_gaussian(native, shape, src_type, dst_type, tol):
+    _, lib = native
+    src = np.zeros(shape, src_type)
+    src.flat[src.size // 2] = 1
+    dst = np.empty(shape, dst_type)
+    symbol = f"cp_v1_gaussian_lines_u{src.itemsize * 8}_f{dst.itemsize * 8}"
+    if not hasattr(lib, symbol):
+        with pytest.raises(NotImplementedError):
+            filters.gaussian(src, 1, output=dst)
+        return
+    with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as call:
+        assert filters.Gaussian(1, output=dst)(src) is dst
+        call.assert_called_once()
+        args = call.call_args.args
+        assert args[3] == src.ctypes.data and args[-4] == dst.ctypes.data
+        assert args[-1] == max(shape)
+    assert 0 < dst.max() < 1
+    np.testing.assert_allclose(
+        dst,
+        ndimage.gaussian_filter(src, 1, output=dst_type),
+        atol=tol,
+        rtol=tol,
+        strict=True,
+    )
+    src[:] = np.random.default_rng(42).integers(256, size=shape)
+    src.flags.writeable = False
+    for mode in MODES:
+        kw = dict(
+            axes=(0, -1), radius=(3, 2), mode=mode, cval=-0.25, output=dst.dtype.type
+        )
+        np.testing.assert_allclose(
+            filters.gaussian(src, (1, 0.8), **kw),
+            ndimage.gaussian_filter(src, (1, 0.8), **kw),
+            atol=tol,
+            rtol=tol,
+            strict=True,
+        )
+    with pytest.raises(NotImplementedError):
+        filters.gaussian(src, 0, output=dst)

@@ -3,7 +3,8 @@
 import logging
 
 import numpy as np
-from IPython.display import display
+
+from qim3d.filters import _chunkprocessing
 
 
 def structure_tensor(
@@ -22,6 +23,12 @@ def structure_tensor(
 
     This implementation wraps the [structure-tensor package](https://github.com/Skielex/structure-tensor/), which offers fast, GPU-accelerated computation suitable for large datasets (e.g., micro-CT).
 
+    Automatic selection keeps the original eigensolver. With
+    `QIM3D_BACKEND=require`, ChunkProcessing uses sampled Gaussian
+    derivatives with nearest edges for compatibility. In nearly degenerate
+    regions, eigenvector signs and bases can differ, and the native solver
+    can return finite vectors where the original returns NaNs.
+
     Args:
         volume (np.ndarray): The input 3D volume.
         sigma (float, optional): The noise scale. This defines the standard deviation of the Gaussian kernel used to smooth the image *before* calculating gradients. Features smaller than this scale are suppressed. Defaults to 1.0.
@@ -35,8 +42,8 @@ def structure_tensor(
         (val, vec): A tuple containing:
             * **val** (np.ndarray): An array of shape `(3, Z, Y, X)` containing the eigenvalues sorted in ascending order.
             * **vec** (np.ndarray):
-                * If `smallest` is `True`: An array of shape `(3, Z, Y, X)` representing the vector components (z, y, x) of the primary orientation.
-                * If `smallest` is `False`: An array of shape `(3, 3, Z, Y, X)` containing all three eigenvectors sorted by eigenvalue.
+                * If `smallest` is `True`: An array of shape `(3, Z, Y, X)` representing the vector components (x, y, z) of the primary orientation.
+                * If `smallest` is `False`: An array of shape `(3, 3, Z, Y, X)` indexed by eigenvector in ascending eigenvalue order, then by component (x, y, z).
 
     Raises:
         ValueError: If the input `volume` is not 3D.
@@ -72,43 +79,53 @@ def structure_tensor(
         }
         ```
     """
-    previous_logging_level = logging.getLogger().getEffectiveLevel()
-    logging.getLogger().setLevel(logging.CRITICAL)
-    import structure_tensor as st
-
-    logging.getLogger().setLevel(previous_logging_level)
-
     if volume.ndim != 3:
-        msg = "The input volume must be 3D"
-        raise ValueError(msg)
+        raise ValueError("The input volume must be 3D")
 
-    # Ensure volume is a float
-    if volume.dtype != np.float32 and volume.dtype != np.float64:
-        volume = volume.astype(np.float32)
-
-    if base_noise:
-        # Add small noise to the volume
-        # FIXME: This is a temporary solution to avoid uniform regions with constant values
-        # in the volume, which lead to numerical issues in the structure tensor computation
-        vol_noisy = volume + np.random.default_rng(seed=0).uniform(
-            0, 1e-10, size=volume.shape
+    native = _chunkprocessing.backend() == "require"
+    if native and not _chunkprocessing._dense(volume):
+        raise NotImplementedError(
+            "Unsupported ChunkProcessing request for structure_tensor"
         )
 
-        # Compute the structure tensor (of volume with noise)
-        s_vol = st.structure_tensor_3d(vol_noisy, sigma, rho)
+    if volume.dtype not in (np.float32, np.float64):
+        volume = volume.astype(np.float32)
 
-    else:
-        # Compute the structure tensor (of volume without noise)
-        s_vol = st.structure_tensor_3d(volume, sigma, rho)
+    source = volume
+    if base_noise:
+        # Keep the original seed and Float64 promotion. Reuse the noise
+        # allocation for the sum while retaining the clean image for display.
+        noise = np.random.default_rng(seed=0).uniform(0, 1e-10, size=volume.shape)
+        source = (
+            np.add(volume, noise, out=noise)
+            if type(volume) is np.ndarray
+            else volume + noise
+        )
 
-    # Compute the eigenvalues and eigenvectors of the structure tensor
     full = not smallest
+    if native:
+        val, vec = _chunkprocessing.tensor(
+            source, sigma, rho, full=full, method="gaussian"
+        )
+    else:
+        root = logging.getLogger()
+        previous_level = root.level
+        try:
+            root.setLevel(logging.CRITICAL)
+            import structure_tensor as st
+        finally:
+            root.setLevel(previous_level)
+        s_vol = st.structure_tensor_3d(source, sigma, rho)
+
     print(
         f"Computing eigenvalues and eigenvectors of the structure tensor, full = {full}"
     )
-    val, vec = st.eig_special_3d(s_vol, full=full, eigenvalue_order="asc")
+    if not native:
+        val, vec = st.eig_special_3d(s_vol, full=full, eigenvalue_order="asc")
 
     if visualize:
+        from IPython.display import display
+
         from qim3d.viz import vectors
 
         display(vectors(volume, vec, **viz_kwargs))
