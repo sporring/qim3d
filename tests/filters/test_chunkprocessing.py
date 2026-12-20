@@ -26,8 +26,8 @@ def fallback(monkeypatch):
     )
 
 
-def test_default_and_invalid_mode(fallback, volume, monkeypatch):
-    monkeypatch.delenv("QIM3D_BACKEND")
+def test_original_and_invalid_mode(fallback, volume, monkeypatch):
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
     np.testing.assert_array_equal(filters.Threshold(5)(volume), volume > 5)
     np.testing.assert_array_equal(
         filters.maximum(volume, 3), ndimage.maximum_filter(volume, 3)
@@ -37,11 +37,43 @@ def test_default_and_invalid_mode(fallback, volume, monkeypatch):
         filters.maximum(volume, 3)
 
 
+def test_default_prefers_native(volume, monkeypatch):
+    from qim3d.filters import _chunkprocessing
+
+    calls = []
+
+    def maximum_into(lib, src, out):
+        calls.append(src)
+        return ndimage.maximum_filter(src, 3, output=out)
+
+    monkeypatch.delenv("QIM3D_BACKEND", raising=False)
+    monkeypatch.setattr(
+        _chunkprocessing,
+        "_load",
+        lambda path: (SimpleNamespace(maximum_into=maximum_into), object()),
+    )
+    np.testing.assert_array_equal(
+        filters.maximum(volume, 3), ndimage.maximum_filter(volume, 3)
+    )
+    assert len(calls) == 1 and calls[0] is volume
+
+
 def test_missing_library(volume, monkeypatch, tmp_path, caplog):
+    from qim3d.filters import _chunkprocessing
+
     monkeypatch.setenv("CHUNKPROCESSING_LIB", str(tmp_path / "missing"))
-    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    monkeypatch.delenv("QIM3D_BACKEND", raising=False)
+    monkeypatch.setattr(
+        _chunkprocessing,
+        "_compatible_values",
+        lambda *args: pytest.fail("unnecessary scan"),
+    )
     with caplog.at_level(logging.DEBUG):
         np.testing.assert_array_equal(filters.Threshold(5)(volume), volume > 5)
+        image = volume[0].astype(np.float32)
+        np.testing.assert_array_equal(
+            filters.maximum(image, 3), ndimage.maximum_filter(image, 3), strict=True
+        )
     assert "unavailable" in caplog.text
     monkeypatch.setenv("QIM3D_BACKEND", "require")
     with pytest.raises(RuntimeError, match="unavailable"):
@@ -108,7 +140,7 @@ def test_layouts(fallback, volume, tmp_path):
         np.testing.assert_array_equal(a, before)
     with pytest.raises(TypeError):
         filters.maximum(volume.astype(np.complex64), 3)
-    for a in (volume[:0], volume[0], volume[None]):
+    for a in (volume[:0], volume.ravel(), volume[None]):
         np.testing.assert_array_equal(
             filters.maximum(a, 3), ndimage.maximum_filter(a, 3), strict=True
         )
@@ -207,23 +239,74 @@ def test_plane_only_adapter_declined(monkeypatch, volume):
         filters.maximum(volume, 3)
 
 
-def test_float_promotion_and_special_values(fallback, monkeypatch):
+def test_float_promotion_and_special_values(monkeypatch):
+    from qim3d.filters import _chunkprocessing
+
+    def fail(*args, **kwargs):
+        pytest.fail("native call on exceptional data")
+
+    adapter = SimpleNamespace(
+        maximum_into=fail,
+        minimum_into=fail,
+        median_into=fail,
+        gaussian_zyx_into=fail,
+        threshold_into=fail,
+    )
+    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (adapter, object()))
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
     x = np.ones((1, 1, 3), dtype=np.float32)
     level = np.float64(1 - 2**-30)
     assert filters.Threshold(level)(x).all()
     for dtype in (np.float32, np.float64):
-        for row in ([1, np.nan, 2], [0.0, -0.0, 0.0]):
+        for row in (
+            [1, np.nan, 2],
+            [1, np.inf, 2],
+            [1, -np.inf, 2],
+            [0.0, -0.0, 0.0],
+            [-1, -0.0, 1],
+        ):
             a = np.array(row, dtype=dtype).reshape(1, 1, 3)
             for name in ("maximum", "minimum", "median", "gaussian"):
                 result = getattr(filters, name)(a, 3)
                 expected = getattr(ndimage, name + "_filter")(a, 3)
                 assert result.tobytes() == expected.tobytes()
+                with monkeypatch.context() as strict:
+                    strict.setenv("QIM3D_BACKEND", "require")
+                    with pytest.raises(NotImplementedError):
+                        getattr(filters, name)(a, 3)
     monkeypatch.setenv("QIM3D_BACKEND", "require")
     with pytest.raises(NotImplementedError):
         filters.Threshold(level)(x)
-    for fn in (filters.minimum, filters.maximum, filters.gaussian, filters.median):
-        with pytest.raises(NotImplementedError):
-            fn(x, 3)
+    with pytest.raises(NotImplementedError):
+        filters.gaussian(np.full((3, 5), np.finfo(np.float64).max), 1)
+
+
+def test_sobel_reference_only(volume, monkeypatch):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    expected = np.sqrt(sum(ndimage.sobel(volume, i) ** 2 for i in range(3)))
+    np.testing.assert_array_equal(filters.Sobel()(volume), expected)
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError, match="sobel"):
+        filters.sobel(volume)
+
+
+def test_2d_fallback(fallback, volume):
+    image = volume[0]
+    for src in (image.T, image[::-1], image[:, ::2], image.astype(np.int64)):
+        for name in ("maximum", "minimum", "median", "gaussian"):
+            expected = getattr(ndimage, name + "_filter")(src, 3)
+            np.testing.assert_array_equal(
+                getattr(filters, name)(src, 3), expected, strict=True
+            )
+    with pytest.raises(RuntimeError):
+        filters.gaussian(image, (0, 1, 1))
+    with pytest.raises(RuntimeError):
+        filters.gaussian(image, 1, radius=(0, 1, 1))
+    with pytest.raises(RuntimeError):
+        filters.maximum(image, 3, output=image[None])
+    expected = ndimage.gaussian_filter(image, 1)
+    assert filters.gaussian(image, 1, output=image) is image
+    np.testing.assert_array_equal(image, expected, strict=True)
 
 
 @pytest.mark.parametrize("name", ["minimum", "median", "gaussian"])
@@ -232,7 +315,7 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
     reference = getattr(ndimage, name + "_filter")
     for a in (
         volume[:, :, ::-1],
-        volume[0],
+        volume.ravel(),
         volume[:0],
         volume.astype(volume.dtype.newbyteorder("S")),
     ):

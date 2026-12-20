@@ -1,7 +1,7 @@
 # Experimental filter backend contract
 
-The generic whole-array adapter targets ChunkProcessing `68f9e20` and
-qim3d `7a80fbe` plus this change on `chunkProcessingBackend`. See the
+The generic whole-array adapter targets ChunkProcessing `4df8344` and
+qim3d `b8a39d1` plus this change on `chunkProcessingBackend`. See the
 [binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
 and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
 inventory at an earlier pin.
@@ -20,8 +20,8 @@ before handing off storage and provide a strict comparison mode.
 
 | Mode | Eligible request | Unsupported request | Missing adapter, library or ABI |
 |---|---|---|---|
-| unset or `original` | original | original | no probe |
-| `auto` | ChunkProcessing | original | original |
+| unset or `auto` | ChunkProcessing | original | original |
+| `original` | original | original | no probe |
 | `require` | ChunkProcessing | NotImplementedError | RuntimeError |
 
 An unknown mode raises ValueError. Existing size/footprint validation comes
@@ -33,6 +33,12 @@ before allocating a result. Propagate allocation, validation and execution excep
 including native status errors. A failed operation may have written part of
 a supplied output. Discard it. Never retry. Verify actual ABI entry in tests
 and benchmarks, since even a successful numerical comparison can hide fallback.
+
+Import SciPy only on the reference path. Keep Dask and scikit-image
+imports inside the calls that use them. A fresh process must be able to
+import the filters and run the five native routes without importing SciPy.
+Sobel still needs SciPy and must decline strict execution. Top hat uses
+scikit-image independently. The package as a whole still needs SciPy.
 
 ## Operation contracts
 
@@ -69,8 +75,8 @@ specified scratch. Check unsupported options before allocation.
 * `maximum`, `minimum` and `median` retain
   `(volume, size=None, footprint=None, dask=False, chunks="auto", **kwargs)`
   and their wrapper classes. Missing size and footprint raise RuntimeError
-  in functions and ValueError at construction. For integer or Boolean
-  volumes, use `maximum_into(lib, src, out)` and `minimum_into(lib, src, out)`
+  in functions and ValueError at construction. For integer, supported
+  floating or Boolean data, use `maximum_into(lib, src, out)` and `minimum_into(lib, src, out)`
   for centered size 3. Clipping is equivalent to repeating the edge for
   these extrema. Use `median_into(lib, src, size//2, out, mode="reflect")` for odd
   Python integer sizes 1–63. Require no footprint and integer origin zero.
@@ -80,12 +86,13 @@ specified scratch. Check unsupported options before allocation.
   preserves qim3d's edges even if the binding default changes. It can
   take longer than the standalone zero default with the same scratch.
   For an explicit SciPy `mode="constant"` with omitted or numeric zero
-  `cval`, use `mode="zero"` only when all three axes have length > 1.
+  `cval`, use `mode="zero"` only when all original axes have length > 1.
   Otherwise keep SciPy's full count of exterior votes.
 * `gaussian(volume, sigma, dask=False, chunks="auto", **kwargs)` and
   `Gaussian` use `gaussian_zyx_into(lib, src, sigma, out, radius=radius)`
-  (the explicit-handle implementation of `gaussian_into`) for integers.
-  Accept Python numeric scalars or ZYX triples, order zero, finite
+  (the explicit-handle implementation of `gaussian_into`) for integer
+  and supported floating images. Accept scalars or one Python number per
+  input axis in array order, order zero, finite
   nonnegative sigma, truncate 4 and optional explicit integer radii.
   Skip axes at sigma ≤ 1e-15, preserve fresh output for identity and
   store the original dtype after each active Z, Y, X pass. Default
@@ -101,13 +108,33 @@ specified scratch. Check unsupported options before allocation.
   XY planes plus taps. The numerical evidence is specific to the
   [tested build](CHUNKPROCESSING_RESULTS.md).
 
-All four spatial filters require nonempty 3D inputs, Dask off, default
+All four spatial filters require nonempty 2D or 3D inputs, Dask off, default
 axes and half-sample reflection by default. Allow `output=None` or a writable,
 disjoint ndarray with the same shape, dtype and storage constraints.
 Return it by identity. Fall back in auto for aliases, other modes,
-footprints, unsupported keywords, conversions and floating neighborhoods.
+footprints, unsupported keywords and conversions.
 Keep Boolean results canonical, including logical true from noncanonical
-input bytes. No scan for exceptional values, repacking or halo copies.
+input bytes. No repacking or halo copies.
+
+For 2D spatial calls borrow YX through singleton-Z source and output
+views. Return the original 2D destination. Extrema repeat the same plane
+and median ignores the extra axis. Set Gaussian Z sigma to zero and
+prepend zero to explicit YX radii. Filtering an artificial axis could
+change integer results and require an extra scratch plane. Two active
+axes need one plane, which is the size of the 2D image. Threshold retains
+its original rank.
+
+Float32 and Float64 spatial calls require an additional compatibility
+check until the binding can handle exceptional values like SciPy.
+After checking parameters, storage and library availability, use scalar
+reductions without a temporary image. Decline NaNs, infinities, negative
+zero and Gaussian values too large for safe Float64 pair sums. These
+extra reads trade memory bandwidth for compatibility. Never scan data
+when the library is absent or for integer, Boolean or threshold calls.
+Compare finite extrema and median exactly. For normalized Gaussian
+fixtures use absolute and relative tolerances of 1e-6 for Float32 and
+1e-10 for Float64. Check output dtype, shape, skipped axes, immutability,
+pointer identity and dispatch separately.
 
 Verify actual native calls for every eligible dtype, source and destination
 addresses, bitwise input preservation, the numerical rules above, partial
@@ -192,11 +219,9 @@ for run in 1 2 3; do
 done
 ```
 
-With those exports, `QIM3D_BACKEND=auto python script.py` tries the five
-operations in an unchanged script. Use `original` for the control. Use
-`require` for eligible workloads only. Existing 2D floating-point examples
-are intentionally unsupported by Rust. All other filter families continue
-to run on their usual implementations in every mode. See
+With those exports, `python script.py` tries the five operations by
+default. Set `QIM3D_BACKEND=original` for the control or
+`QIM3D_BACKEND=require` for eligible workloads only. See
 [compatibility and benchmark results](CHUNKPROCESSING_RESULTS.md).
 
 ## Packaging

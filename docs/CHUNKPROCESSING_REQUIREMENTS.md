@@ -2,9 +2,9 @@
 
 **For the ChunkProcessing development thread · 20 December 2026**
 
-Boundary and numerical review at qim3d `7a80fbe` plus this change and
-ChunkProcessing `68f9e20`. Direct SciPy audit at qim3d 1.7.0 `53c4ba2` and ChunkProcessing `0ec7362`.
-The original scalar probes used ChunkProcessing `34aff6c`.
+Automatic selection and 2D/float support were tested at qim3d `b8a39d1`
+plus this change against a snapshot of ChunkProcessing `4df8344`.
+See the [results](CHUNKPROCESSING_RESULTS.md) for earlier test revisions.
 Keep StackProcessing's storage, scheduling, numerical conventions and
 existing .NET calls intact. Implement the native work in ChunkProcessing.
 qim3d will own dispatch, validation, defaults, classes, metadata, saved
@@ -12,24 +12,24 @@ outputs, warnings, Dask and fallback. No new public qim3d arguments.
 
 The generic whole-volume Python functions now cover the first five
 filters on the [verified subsets](CHUNKPROCESSING.md). Please review
-the scalar and loader cases below before widening dispatch. Next expose
-integer histograms and six-connected labeling to Python, with compatible
-Otsu estimation and boxes. The [coverage review](CHUNKPROCESSING_COVERAGE.md)
-records the earlier inventory. The [measurements](CHUNKPROCESSING_RESULTS.md)
-show why standalone threshold should still prefer NumPy.
+the scalar and loader cases below before widening dispatch. For filters,
+prioritize general footprints, even sizes, reflected Sobel magnitude
+and additional Gaussian modes. The [coverage review](CHUNKPROCESSING_COVERAGE.md)
+records the earlier inventory.
 The goal is to replace image-processing calls made directly by qim3d.
 Other packages can continue to use SciPy.
 
 ## What blocks removing direct SciPy use
 
-An AST scan of runtime Python under `qim3d/` found 32 call sites in
+The `53c4ba2` AST scan of runtime Python under `qim3d/` found 32 call sites in
 12 modules, all using `scipy.ndimage`. These counts describe source
-coverage. They do not measure workload frequency. Four of the 18 distinct
+coverage at that revision. The current filters share a lazy fallback
+helper, so counting literal call expressions misses those calls. Four of the 18 distinct
 functions have partial native dispatch. Threshold replaces a NumPy comparison.
 
 | Area | Functions / calls | Outstanding work for full-volume Python calls |
 |---|---:|---|
-| Gaussian, maximum, minimum, median | 4 / 4 | Extend [current subsets](CHUNKPROCESSING.md#whole-array-selection) to floating-point data, other ranks, axes, boundaries, sizes, footprints, origins, Gaussian orders and output conversions. Preserve valid strided and overlapping calls in qim3d. |
+| Gaussian, maximum, minimum, median | 4 / 4 | Extend [current subsets](CHUNKPROCESSING.md#whole-array-selection) beyond the current 2D/3D integer and finite floating paths to additional axes, boundaries, sizes, footprints, origins, Gaussian orders and output conversions. Preserve valid strided and overlapping calls in qim3d. |
 | Sobel | 1 / 3 | The new StackProcessing plane implementation uses normalized smoothing and zero exterior. Provide reflected, unnormalized 2D and 3D magnitude with matching intermediate dtypes. |
 | Grayscale morphology | 6 / 6 | Provide footprint dilation, erosion, opening, closing and both top hats. Directional binary morphology does not reproduce these operations. |
 | Geometry | 3 / 13 | Six `zoom`, six `map_coordinates` and one `rotate` call. Cover endpoint and grid modes, outside samples, rotation shape, coordinate arrays and interpolation orders. See the resize counterexamples below. |
@@ -39,12 +39,31 @@ functions have partial native dispatch. Threshold replaces a NumPy comparison.
 For this narrower goal, prioritize these rows over Otsu estimation, tensor
 analysis or watershed flooding. Those operations use other libraries.
 Keep the existing `method="scipy.ndimage"` morphology argument compatible.
-qim3d must also change eager imports and supply a working default and
-fallback for supported public calls before removing the dependency.
-With `QIM3D_BACKEND=require`, blocking only imports issued by qim3d itself
-already fails at `qim3d.filters._common_filter_methods`. Repeat this
-import check across modules and run the public API tests with the same
-guard. Allow the test oracle and third-party packages to import SciPy.
+The five accelerated routes in `qim3d.filters` now prefer ChunkProcessing
+by default when configured. A subprocess with SciPy blocked can import
+the module and execute a full native pipeline. Unsupported cases and
+Sobel still use SciPy outside strict mode. Keep testing other modules
+independently, allowing third-party packages to use SciPy.
+
+## Floating-point eligibility and 2D storage
+
+No new 2D binding is required for these filters. qim3d borrows YX as
+1×Y×X without copying and skips Z for Gaussian. Preserve that option,
+including zero stride on the singleton axis and one XY scratch plane
+for two active Gaussian passes. For constant median, count votes on
+real singleton axes when requested, but omit the synthetic Z axis.
+
+**P1 · Avoid repeated reads.** The current float checks in qim3d take
+two or three scalar reductions per eligible spatial call. On 64×96×128
+mixed-sign data they cost about 0.12 ms for Float32 and 0.24 ms for
+Float64 on the tested M1. Prefer the compatible numerical variants
+described below. If a separate check remains necessary, consider a
+whole-array `float_bounds(src)` returning finite min/max, a nonfinite
+flag and a negative-zero flag in one pass. No image-sized mask, no
+retained state and no output mutation. Test both precisions, signed
+zeros, both infinities, NaNs, extreme magnitudes and read-only views.
+Compare end-to-end times including the additional binding call before
+adopting it. Never reuse eligibility results across mutable calls.
 
 ## Boundary options requested for qim3d
 
@@ -130,7 +149,7 @@ archives and the upstream release review. Leave qim3d's MIT license intact.
   qim3d retains original, automatic and strict modes. Keep negative strides,
   transposes, Fortran-only storage, subclasses including memmaps, dtype
   metadata, invalid requests and unverified aliases on the reference path
-  until explicitly supported. Never scan an image just to establish eligibility.
+  until explicitly supported. Avoid redundant scans inside the binding.
 
 ### Whole-array Python interface
 
@@ -169,9 +188,10 @@ gaussian_into(src, sigma, out, *, radius=None, scratch=None)
 ```
 
 * For signed and unsigned 8/16/32-bit images, all five operations passed
-  local comparisons. Bool covers the first four, Float32/64 only threshold
-  in qim3d. Keep threshold ranks 1–4 including empties, strict greater-than,
-  and direct NumPy bool stores. Spatial calls are nonempty 3D ZYX, centered
+  local comparisons. Bool covers the first four. Float32/64 cover all
+  five with the spatial checks above. Keep threshold ranks 1–4 including
+  empties, strict greater-than and direct NumPy bool stores. Spatial
+  calls borrow nonempty ZYX arrays, centered
   and reflected by default in qim3d. Extrema use side 3 and median uses
   odd sides 1–63 in the current qim3d subset.
 * Test input and output addresses, one native call, unchanged source,

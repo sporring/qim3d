@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
@@ -187,8 +189,30 @@ def test_auto_pipeline(native, monkeypatch):
         assert threshold.call_count == maximum.call_count == 2
 
 
-def test_no_extra_pixel_buffer(native):
-    a = np.ones((16, 128, 128), dtype=np.uint16)
+def test_native_pipeline_without_scipy(native, monkeypatch):
+    # A fresh interpreter avoids cached imports from the SciPy test oracle.
+    monkeypatch.delenv("QIM3D_BACKEND")
+    script = """
+import sys
+import numpy as np
+sys.modules["scipy"] = None
+from qim3d import filters
+
+pipeline = filters.Pipeline(
+    filters.Gaussian(1), filters.Median(3), filters.Maximum(3),
+    filters.Minimum(3), filters.Threshold(0),
+)
+mask = pipeline(np.ones((5, 7), dtype=np.float32))
+assert mask.shape == (5, 7) and mask.dtype == bool and mask.all()
+assert "scipy.ndimage" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-B", "-c", script], check=True)
+
+
+@pytest.mark.parametrize("dtype", [np.uint16, np.float32, np.float64])
+def test_no_extra_pixel_buffer(native, dtype):
+    a = np.ones((16, 128, 128), dtype=dtype)
+    a[0, 0, 0] = 0
     dst = np.empty_like(a)
     for call, payload in (
         (filters.Threshold(1), a.size),
@@ -226,12 +250,13 @@ def test_no_extra_pixel_buffer(native):
         ("?", "mask"),
     ],
 )
-def test_generic_integer_dispatch(native, dtype, kind):
+@pytest.mark.parametrize("shape", [(7, 9), (5, 7, 9)])
+def test_generic_integer_dispatch(native, dtype, kind, shape):
     _, lib = native
     t = np.dtype(dtype)
     rng = np.random.default_rng(42)
     limits = (0, 1) if t.kind == "b" else (np.iinfo(t).min, np.iinfo(t).max)
-    a = rng.integers(*limits, size=(5, 7, 9), dtype=t, endpoint=True)
+    a = rng.integers(*limits, size=shape, dtype=t, endpoint=True)
     a.flat[:3] = [*limits, 0]
     before = a.copy()
     a.flags.writeable = False
@@ -253,6 +278,23 @@ def test_generic_integer_dispatch(native, dtype, kind):
         np.testing.assert_array_equal(
             filters.Threshold(bound)(a), a > bound, strict=True
         )
+    check_spatial_dispatch(lib, a, kind)
+    np.testing.assert_array_equal(a, before, strict=True)
+
+
+@pytest.mark.parametrize("dtype,kind", [("f4", "f32"), ("f8", "f64")])
+@pytest.mark.parametrize("shape", [(1, 7), (9, 5), (3, 5, 7), (2, 1, 65)])
+def test_float_spatial_dispatch(native, dtype, kind, shape):
+    _, lib = native
+    a = np.random.default_rng(42).uniform(-1, 1, shape).astype(dtype)
+    a.flat[0] = 0
+    a.flags.writeable = False
+    before = a.copy()
+    check_spatial_dispatch(lib, a, kind)
+    np.testing.assert_array_equal(a, before, strict=True)
+
+
+def check_spatial_dispatch(lib, a, kind):
     for op, param in [
         ("maximum", 3),
         ("minimum", 3),
@@ -268,14 +310,42 @@ def test_generic_integer_dispatch(native, dtype, kind):
             assert getattr(filters, op)(a, param, output=out) is out
             spy.assert_called_once()
             args = spy.call_args.args
-            assert args[:5] == (*a.shape, a.ctypes.data, a.size)
+            shape = (1, *a.shape) if a.ndim == 2 else a.shape
+            assert args[:5] == (*shape, a.ctypes.data, a.size)
             pos = 7 if op in ("gaussian", "median") else 5
             assert args[pos : pos + 2] == (out.ctypes.data, out.size)
-        np.testing.assert_array_equal(out, expected, strict=True)
+        if op == "gaussian" and a.dtype.kind == "f":
+            tol = 1e-6 if kind == "f32" else 1e-10
+            np.testing.assert_allclose(out, expected, atol=tol, rtol=tol, strict=True)
+        else:
+            np.testing.assert_array_equal(out, expected, strict=True)
         np.testing.assert_array_equal(
-            getattr(filters, op.title())(param)(a), expected, strict=True
+            getattr(filters, op.title())(param)(a), out, strict=True
         )
-    np.testing.assert_array_equal(a, before, strict=True)
+
+
+def test_2d_axes_and_padding(native):
+    adapter, _ = native
+    a = np.full((5, 7), 255, dtype=np.uint16)
+    a[0, 0] = 7
+    with patch.object(
+        adapter, "gaussian_zyx_into", wraps=adapter.gaussian_zyx_into
+    ) as call:
+        result = filters.gaussian(a, (0.5, 1.5), radius=(1, 3))
+        assert call.call_args.args[2] == (0, 0.5, 1.5)
+        assert call.call_args.kwargs["radius"] == (0, 1, 3)
+    expected = ndimage.gaussian_filter(a, (0.5, 1.5), radius=(1, 3))
+    np.testing.assert_array_equal(result, expected, strict=True)
+    np.testing.assert_array_equal(
+        filters.gaussian(a, 1, radius=2),
+        ndimage.gaussian_filter(a, 1, radius=2),
+        strict=True,
+    )
+    np.testing.assert_array_equal(
+        filters.median(a, 3, mode="constant"),
+        ndimage.median_filter(a, 3, mode="constant"),
+        strict=True,
+    )
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

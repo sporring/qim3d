@@ -1,5 +1,41 @@
 # ChunkProcessing experiment
 
+## Automatic selection and floating-point filters · 20 December 2026
+
+The default configuration used the native backend for all 16 cases below.
+Each number is the median time of **unmodified qim3d 1.7.0** (`6bebbc4`)
+divided by the median time of `b8a39d1` plus this change. The release
+library and Python adapter came from the same isolated ChunkProcessing
+snapshot (`4df8344`). Both public calls allocated fresh results.
+
+| Shape | Type | Maximum | Minimum | Gaussian | Median | Float checks alone |
+|---|---|---:|---:|---:|---:|---:|
+| 256×512 | Float32 | 6.74× | 6.84× | 3.25× | 1.34× | 0.022–0.034 ms |
+| 256×512 | Float64 | 5.56× | 5.57× | 3.24× | 1.30× | 0.041–0.044 ms |
+| 64×96×128 | Float32 | 7.81× | 7.83× | 3.60× | 2.19× | 0.116–0.120 ms |
+| 64×96×128 | Float64 | 5.10× | 5.29× | 2.97× | 2.14× | 0.234–0.256 ms |
+
+The speedups include all eligibility checks. The final column measures
+the same reductions separately, with ten calls per round. Inputs were
+read-only C-order arrays from `default_rng(20261219).uniform(-1, 1, shape)`
+cast to each dtype. Use size 3 or σ = 1, default reflection and one call
+per measured route per round. The paired benchmark's `sample` helper
+alternated the order of original, default and checks over 12 rounds in
+one process, excluding the first two. System load varied. These are local
+measurements on Apple M1, macOS arm64, CPython 3.12.16, NumPy 2.5.5,
+SciPy 1.18.1 and Rust 1.100.1 with single-thread settings.
+[Raw timings including warm-ups](chunkprocessing-float.csv).
+
+Verified one expected native call outside timing and compared all pixels
+before and after timing. Rank filters matched exactly. Gaussian passed
+the [floating tolerances](CHUNKPROCESSING.md#whole-array-selection).
+All 101 filter tests passed with the default selection and native tests
+enabled. The 61 native tests and eight existing filter tests passed with
+`require` selected, including an isolated pipeline with SciPy blocked.
+The eight existing tests also passed with `original`. Without the library,
+40 passed and 61 native tests skipped. Used `--confcutdir=tests/filters`
+because the project-wide fixtures import nibabel, absent in this environment.
+
 ## Boundary and rounding checks · 20 December 2026
 
 Tested ChunkProcessing `68f9e20` with qim3d `7a80fbe` plus this change

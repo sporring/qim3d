@@ -1,15 +1,16 @@
 # Can ChunkProcessing handle qim3d's image processing?
 
-**Update for ChunkProcessing `34aff6c`.** The [current integration](CHUNKPROCESSING.md)
-uses generic whole-volume Python functions for threshold, extrema,
-median and Gaussian on verified subsets. The binding releases the GIL.
+**Update for ChunkProcessing `4df8344`.** The [current integration](CHUNKPROCESSING.md)
+prefers the native backend when configured for compatible calls to threshold,
+extrema, median and Gaussian, including 2D and floating-point inputs.
+These routes can now run with SciPy blocked. The binding releases the GIL.
 See [new measurements](CHUNKPROCESSING_RESULTS.md) and the
 [handover](CHUNKPROCESSING_REQUIREMENTS.md) for the next steps.
 
 The inventory and probes below describe the **earlier `63de1e4` snapshot**.
 The next workflow target remains a UInt16 volume through Gaussian smoothing,
 integer Otsu estimation, a strict Boolean mask and six-connected labels.
-Keep the existing default during validation. Measure coverage by the
+Use `QIM3D_BACKEND=original` for reference runs. Measure coverage by the
 image-processing operations qim3d dispatches to ChunkProcessing.
 
 ## Snapshot and checks

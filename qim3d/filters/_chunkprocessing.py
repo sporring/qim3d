@@ -1,4 +1,4 @@
-"""Private, opt-in adapter for the experimental ChunkProcessing CPU binding."""
+"""Private adapter for the optional ChunkProcessing CPU binding."""
 
 import logging
 import os
@@ -7,6 +7,13 @@ from functools import lru_cache
 import numpy as np
 
 _logger = logging.getLogger(__name__)
+
+
+def backend():
+    mode = os.getenv("QIM3D_BACKEND", "auto")
+    if mode not in ("auto", "original", "require"):
+        raise ValueError("QIM3D_BACKEND must be original, auto or require")
+    return mode
 
 
 @lru_cache(maxsize=1)
@@ -49,9 +56,26 @@ def _dense(a):
     )
 
 
+def _compatible_values(src, operation):
+    if operation == "threshold" or src.dtype.kind != "f":
+        return True
+    # Native rank filters use total ordering. Gaussian assumes finite samples
+    # and adds symmetric pairs in float64. Reduce without a full-image mask.
+    low, high = src.min(), src.max()
+    if not (np.isfinite(low) and np.isfinite(high)):
+        return False
+    if operation == "gaussian" and src.dtype == np.float64:
+        if max(-low, high) > np.finfo(np.float64).max / 4:
+            return False
+    if low <= 0 <= high:
+        # IEEE negative zero is the minimum signed integer bit pattern.
+        bits = src.view(np.int32 if src.itemsize == 4 else np.int64)
+        if bits.min() == np.iinfo(bits.dtype).min:
+            return False
+    return True
+
+
 def _dispatch(backend, operation, supported, src, *args, out=None, **kwargs):
-    if backend not in ("auto", "require"):
-        raise ValueError("QIM3D_BACKEND must be original, auto or require")
     if supported:
         adapter, lib = _load(os.getenv("CHUNKPROCESSING_LIB"))
         if lib is None:
@@ -62,16 +86,21 @@ def _dispatch(backend, operation, supported, src, *args, out=None, **kwargs):
 
         name = "gaussian_zyx" if operation == "gaussian" else operation
         call = getattr(adapter, name + "_into", None)
-        if call is not None:
+        if call is not None and _compatible_values(src, operation):
             if out is None:
                 dtype = np.bool_ if operation == "threshold" else src.dtype
                 out = np.empty(src.shape, dtype=dtype)
+            # Borrow 2D spatial arrays as one plane. Keep the public result
+            # object separate from its temporary 3D view.
+            dst = out
+            if operation != "threshold" and src.ndim == 2:
+                src, dst = src[None], out[None]
             # Errors can indicate a partial write. Never retry a native call.
-            result = call(lib, src, *args, out, **kwargs)
-            if result is not out:
+            result = call(lib, src, *args, dst, **kwargs)
+            if result is not dst:
                 raise RuntimeError("ChunkProcessing returned an unexpected destination")
             _logger.debug("%s executed by ChunkProcessing", operation)
-            return result
+            return out
 
     if backend == "require":
         raise NotImplementedError(
@@ -105,7 +134,7 @@ def _threshold_level(dtype, level):
 
 
 def threshold(a, level):
-    mode = os.getenv("QIM3D_BACKEND", "original")
+    mode = backend()
     if mode == "original":
         return NotImplemented
     if _dense(a) and 1 <= a.ndim <= 4:
@@ -123,12 +152,14 @@ def _volume(a, dask, kwargs, *, zero=False):
         and type(boundary) is str
         and boundary == ("constant" if zero else "reflect")
         and _dense(a)
-        and a.ndim == 3
+        and a.ndim in (2, 3)
         and a.size > 0
         # Native median drops singleton axes. Zero padding would lose votes.
         and (not zero or min(a.shape) > 1)
-        and a.dtype.kind in "biu"
-        and a.itemsize <= 4
+        and (
+            (a.dtype.kind in "biu" and a.itemsize <= 4)
+            or a.dtype in (np.float32, np.float64)
+        )
         and (
             out is None
             or (
@@ -143,8 +174,8 @@ def _volume(a, dask, kwargs, *, zero=False):
 
 
 def neighborhood(operation, a, size, footprint, dask, kwargs):
-    backend = os.getenv("QIM3D_BACKEND", "original")
-    if backend == "original":
+    selection = backend()
+    if selection == "original":
         return NotImplemented
     origin = kwargs.get("origin", 0)
     median = operation == "median"
@@ -167,7 +198,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     if supported and median:
         # Select the qim3d boundary explicitly across binding defaults.
         return _dispatch(
-            backend,
+            selection,
             operation,
             supported,
             a,
@@ -175,43 +206,49 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
             out=out,
             mode="zero" if zero else "reflect",
         )
-    return _dispatch(backend, operation, supported, a, out=out)
+    return _dispatch(selection, operation, supported, a, out=out)
 
 
-def _triple(value):
-    return value if type(value) in (list, tuple) else (value,) * 3
+def _axes(value, ndim):
+    return tuple(value) if type(value) in (list, tuple) else (value,) * ndim
 
 
 def gaussian(a, sigma, dask, kwargs):
-    mode = os.getenv("QIM3D_BACKEND", "original")
+    mode = backend()
     if mode == "original":
         return NotImplemented
     order = kwargs.get("order", 0)
     truncate = kwargs.get("truncate", 4.0)
     radius = kwargs.get("radius")
-    sigmas = _triple(sigma)
+    if not _volume(a, dask, kwargs) or a.dtype.kind == "b":
+        return _dispatch(mode, "gaussian", False, a)
+    sigmas = _axes(sigma, a.ndim)
+    if radius is not None:
+        radius = _axes(radius, a.ndim)
     supported = (
         kwargs.keys() <= {"mode", "output", "order", "truncate", "radius"}
         and type(order) is int
         and order == 0
         and type(truncate) in (int, float)
         and truncate == 4
-        and _volume(a, dask, kwargs)
-        and a.dtype.kind != "b"
-        and len(sigmas) == 3
+        and len(sigmas) == a.ndim
         # Leave room for both sides of the default 4*sigma kernel in a signed index.
         and all(type(s) in (int, float) and 0 <= s < 2**60 for s in sigmas)
         and (
             radius is None
             or (
-                len(_triple(radius)) == 3
-                and all(type(r) is int and 0 <= r < 2**63 for r in _triple(radius))
+                len(radius) == a.ndim
+                and all(type(r) is int and 0 <= r < 2**63 for r in radius)
             )
         )
     )
     if supported:
         # SciPy omits axes below this cutoff. Rust skips exactly zero.
         sigma = tuple(s if s > 1e-15 else 0 for s in sigmas)
+        if a.ndim == 2:
+            sigma = (0, *sigma)
+            if radius is not None:
+                radius = (0, *radius)
     return _dispatch(
         mode, "gaussian", supported, a, sigma, out=kwargs.get("output"), radius=radius
     )

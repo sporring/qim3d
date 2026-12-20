@@ -5,11 +5,7 @@ import inspect
 import logging
 from collections.abc import Callable
 
-import dask.array as da
-import dask_image.ndfilters as dask_ndfilters
 import numpy as np
-from scipy import ndimage
-from skimage import morphology
 
 from . import _chunkprocessing
 
@@ -411,20 +407,37 @@ def normalize(vol: np.ndarray) -> np.ndarray:
     return 255 * int((vol - vol.min()) / vol.max())
 
 
+def _reference_filter(name, volume, dask, chunks, /, *args, **kwargs):
+    """Load the selected reference implementation only when we need it."""
+    if dask:
+        import dask.array as da
+        from dask_image import ndfilters
+
+        if not isinstance(volume, da.Array):
+            volume = da.from_array(volume, chunks=chunks)
+        return getattr(ndfilters, name)(volume, *args, **kwargs).compute()
+
+    from scipy import ndimage
+
+    return getattr(ndimage, name)(volume, *args, **kwargs)
+
+
 def gaussian(
     volume: np.ndarray, sigma: float, dask: bool = False, chunks: str = "auto", **kwargs
 ) -> np.ndarray:
     """
-    Applies a Gaussian blur to smooth the 3D volume and reduce noise.
+    Applies a Gaussian blur to smooth a 2D image or 3D volume.
 
-    The optional ChunkProcessing backend uses reflected boundaries and
+    For compatible 2D and 3D inputs, qim3d prefers ChunkProcessing when
+    available. Its Gaussian filter uses reflected boundaries and
     filters in Z, Y, X order. Fused arithmetic can change integer values
     slightly compared with SciPy, especially near a threshold.
 
-    This function acts as a low-pass filter, effectively attenuating high-frequency noise (denoising) while blurring edges. The function wraps `scipy.ndimage.gaussian_filter` for standard processing and `dask_image.ndfilters.gaussian_filter` for parallelized, memory-efficient computation on large datasets.
+    Other calls use `scipy.ndimage.gaussian_filter` or, with `dask=True`,
+    `dask_image.ndfilters.gaussian_filter`.
 
     Args:
-        volume (np.ndarray): The input 3D image stack.
+        volume (np.ndarray): The input 2D image or 3D volume.
         sigma (float or sequence of floats): The standard deviation for the Gaussian kernel. This controls the amount of blurring; higher values result in a smoother image. Can be a single float (isotropic) or a sequence (anisotropic) for each axis.
         dask (bool, optional): If `True`, utilizes Dask for parallel processing. Useful for large volumes that might not fit entirely in memory during processing. Defaults to `False`.
         chunks (int, tuple, or str, optional): The chunk size for Dask processing (e.g., 'auto'). Only used if `dask=True`.
@@ -455,15 +468,7 @@ def gaussian(
     if result is not NotImplemented:
         return result
 
-    if dask:
-        if not isinstance(volume, da.Array):
-            volume = da.from_array(volume, chunks=chunks)
-        dask_volume = dask_ndfilters.gaussian_filter(volume, sigma, **kwargs)
-        res = dask_volume.compute()
-        return res
-    else:
-        res = ndimage.gaussian_filter(volume, sigma, **kwargs)
-        return res
+    return _reference_filter("gaussian_filter", volume, dask, chunks, sigma, **kwargs)
 
 
 def sobel(vol: np.ndarray, dask: bool = False):
@@ -497,7 +502,14 @@ def sobel(vol: np.ndarray, dask: bool = False):
         ![sobel-filter-after](../../assets/screenshots/pipeline_middlestep.png)
 
     """
+    if _chunkprocessing.backend() == "require":
+        raise NotImplementedError("Unsupported ChunkProcessing request for sobel")
+
+    from scipy import ndimage
+
     if dask:
+        import dask.array as da
+
         if not isinstance(vol, da.Array):
             vol = da.from_array()
     sob0 = ndimage.sobel(vol, 0)
@@ -571,15 +583,9 @@ def median(
     if result is not NotImplemented:
         return result
 
-    if dask:
-        if not isinstance(volume, da.Array):
-            volume = da.from_array(volume, chunks=chunks)
-        dask_volume = dask_ndfilters.median_filter(volume, size, footprint, **kwargs)
-        res = dask_volume.compute()
-        return res
-    else:
-        res = ndimage.median_filter(volume, size, footprint, **kwargs)
-        return res
+    return _reference_filter(
+        "median_filter", volume, dask, chunks, size, footprint, **kwargs
+    )
 
 
 def maximum(
@@ -635,15 +641,9 @@ def maximum(
     if result is not NotImplemented:
         return result
 
-    if dask:
-        if not isinstance(volume, da.Array):
-            volume = da.from_array(volume, chunks=chunks)
-        dask_volume = dask_ndfilters.maximum_filter(volume, size, footprint, **kwargs)
-        res = dask_volume.compute()
-        return res
-    else:
-        res = ndimage.maximum_filter(volume, size, footprint, **kwargs)
-        return res
+    return _reference_filter(
+        "maximum_filter", volume, dask, chunks, size, footprint, **kwargs
+    )
 
 
 def minimum(
@@ -698,15 +698,9 @@ def minimum(
     if result is not NotImplemented:
         return result
 
-    if dask:
-        if not isinstance(volume, da.Array):
-            volume = da.from_array(volume, chunks=chunks)
-        dask_volume = dask_ndfilters.minimum_filter(volume, size, footprint, **kwargs)
-        res = dask_volume.compute()
-        return res
-    else:
-        res = ndimage.minimum_filter(volume, size, footprint, **kwargs)
-        return res
+    return _reference_filter(
+        "minimum_filter", volume, dask, chunks, size, footprint, **kwargs
+    )
 
 
 def tophat(volume: np.ndarray, dask: bool = False, **kwargs):
@@ -750,13 +744,15 @@ def tophat(volume: np.ndarray, dask: bool = False, **kwargs):
     background = kwargs["background"] if "background" in kwargs else "dark"
 
     if dask:
-        _logger.info("Dask not supported for tophat filter, switching to scipy.")
+        _logger.info("Dask not supported for tophat filter, switching to scikit-image.")
 
     if background == "bright":
         _logger.info(
             "Bright background selected, volume will be temporarily inverted when applying white_tophat"
         )
         volume = np.invert(volume)
+
+    from skimage import morphology
 
     selem = morphology.ball(radius)
     volume = volume - morphology.white_tophat(volume, selem)
