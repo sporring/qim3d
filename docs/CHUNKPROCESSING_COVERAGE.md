@@ -53,10 +53,10 @@ different coverage.
 
 | Available at this pin | What qim3d can use |
 |---|---|
-| Python ctypes, GIL held | Strict UInt16 threshold and one-call dense UInt16 maximum are integrated. Slab maximum is tested directly. Float32 plane correlation is a benchmark control only. |
+| Python ctypes, GIL held | Strict UInt16 threshold and one-call dense UInt16 maximum are integrated. Float32 plane correlation is a benchmark control only. |
 | Additional C and .NET calls | Median planes, axis passes, UInt16 fixed correlation, binary line plans, RGB, planar vectors, arithmetic, byte logic, casts, histogram, statistics, projections and moments. No matching Python wrappers for these additions. |
 | Rust without corresponding Python calls | Selected-axis UInt16 extrema on ranks 1–4, Gaussian with two numerical conventions, Sobel, geometry, tensors, labels, object edits, distance, spectral and registration routines. Some need different numerical rules or output types. |
-| Storage model | Rust windows support dense views, abutting slabs and regular local grids. One writable view per destination, full XY output required by Gaussian. Python exposes a special slab path for maximum. General independently owned output windows are still design work. |
+| Storage model | Rust windows support dense views, abutting slabs and regular local grids. One writable view per destination, full XY output required by Gaussian. Only the whole-array interface is in scope for qim3d. |
 
 ### Direct comparisons with unbound Rust kernels
 

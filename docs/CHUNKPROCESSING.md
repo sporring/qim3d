@@ -91,17 +91,13 @@ no calls to the old plane kernel. Rust validates the complete spans
 before writing. Extra pixel storage is 2N bytes for a fresh result and
 zero for a supplied destination. No assembled halo or image-sized scratch.
 
-For independent owners the binding also exposes
-`maximum_u16_slabs_into(lib, shape_zyx, slabs, z_start, out)`. Verify one
-call for each nonempty output group including the short tail, borrowed
-addresses for adjacent (Z origin, 3D slab) pairs of unequal depth,
-clipped physical edges, and rejection of missing internal coverage before
-mutation. Keep scheduling outside this adapter. No change to public Dask
-execution or new public stream API.
+The qim3d integration targets complete NumPy volumes only. ChunkProcessing
+owns any internal partitioning. Keep streaming interfaces and their tests
+in ChunkProcessing.
 
 Test the function, class and repeated pipeline, disjoint destination
-guards, plane-only fallback and strict rejection, and status failure after
-a partial write. Measure warm Python dispatch with a preallocated output
+guards, plane-only fallback and strict rejection. Propagate native failures
+after partial writes. Measure warm Python dispatch with a preallocated output
 and a same-signature native no-op. Time the real computation separately
 and verify entire outputs before accepting timings.
 
@@ -137,11 +133,7 @@ Keep the existing `da.from_array(..., chunks=chunks)` when needed and
 `map_overlap` with real neighboring blocks, boundary "none" and local SciPy
 handling physical edges. Expanded blocks and trimming can cost additional
 memory. Calling a dense native filter per independent block without overlap
-would create false borders. A future task should own a valid output box,
-borrow adjacent chunks (including diagonals), retain them through completion
-and let Dask alone schedule tasks. Batch enough planes to amortize dispatch.
-Budget live owners, transfers, queued results and scratch separately. An
-eager result still needs full storage.
+would create false borders. Keep the original Dask execution path.
 
 Baseline the existing pytest filters. Add independent exact comparisons,
 shared hand fixtures, boundary impulses, odd shapes, singletons, empties,

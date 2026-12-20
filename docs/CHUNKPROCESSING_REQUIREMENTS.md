@@ -20,7 +20,7 @@ Other packages can continue to use SciPy.
 
 | Priority | Deliverable | Main gap |
 |---|---|---|
-| P0 | Installable Python extension, threshold, batched extrema and borrowed regions | Package and bind existing kernels, especially `minimum_into`. |
+| P0 | Installable Python extension, threshold, whole-volume extrema | Package and bind existing kernels, especially `minimum_into`. |
 | P1 | Gaussian → Otsu → strict mask → labels and boxes | Expose existing kernels, add estimator semantics and signed labels. |
 | P1 | Reflected median, footprint extrema, grayscale morphology and Sobel | Add numerical variants. Current StackProcessing defaults differ. |
 | P2 | Interpolation, transforms, remaining estimators, Gaussian derivatives and tensors | Match coordinates, precision, pass order and public output layout. |
@@ -68,45 +68,18 @@ archives and the upstream release review. Leave qim3d's MIT license intact.
   metadata, invalid requests and unverified aliases on the reference path
   until explicitly supported. Never scan an image just to establish eligibility.
 
-### Borrowed inputs and output regions
+### Whole-array Python interface
 
-Use one call per dense result or output box. Keep the existing maximum
-signatures as convenient specializations. For local operations below,
-`src` can initially be an ndarray. Add the following borrowed forms,
-starting with extrema. These describe Python values passed for a single
-synchronous call. Plans own coefficients and dimensions only.
+Borrow one complete NumPy array per image. Make one synchronous native
+call per operation on the full volume. ChunkProcessing can use windows
+and rolling buffers internally to bound scratch. Keep streaming, slab
+descriptors, halo management and their tests in ChunkProcessing.
 
-```text
-slabs(shape, axis, parts)                   parts = [(origin, ndarray), ...]
-grid(shape, cell_shape, parts)              parts = [(origin, ndarray), ...]
-plan.required_input(shape, origin, extent) -> (start, stop)
-plan.workspace(shape, origin, extent)      -> tuple of (dtype, element_count)
-plan.apply_into(src, origin, out, work)
-```
-
-All origins are global, coordinate tuples in array order. Dense output
-starts at zero unless positioned. Extent comes from the actual output.
-Use half-open, checked 64-bit coordinates. Map to `Window::dense/slabs/grid`
-and a positioned `ImageViewMut`. Support uneven abutting slabs, a singleton
-list, a local X-fastest table of regular cells with clipped end cells, and
-origins away from zero. Add positive pitched outer strides with unit X
-only after byte-reach tests. Single-owner output boxes suffice initially.
-No global grid index. Reject gaps, duplicate cells, reordering and missing
-diagonal neighbors before writes.
-
-Compute required input and execution support with the same code. Expand
-through each stage backwards. Only true domain edges invoke the boundary
-rule. Return a conservative covering box or an empty interval for an
-all-exterior transform. Declare full-axis dependencies where needed.
-Local workspace queries are operation-specific. They need no global
-scheduler or memory-budget API.
-
-For Dask, qim3d will choose the output chunks, retain neighboring owners
-and schedule the calls. Compare with `map_overlap`, including transfers,
-queue depth and task concurrency. Preserve the existing eager `.compute()`
-for Gaussian, median and extrema, lazy threshold comparison and current
-OME pyramid behavior. Irregular multidimensional Dask blocks need separate
-support or fallback. A halo-free per-block filter is incorrect at seams.
+For reusable plans, use `plan.workspace(shape)` to report typed scratch
+requirements and `plan.apply_into(src, out, work)` for computation.
+Keep the existing Dask paths, including eager filter results, lazy
+threshold comparisons and OME pyramid behavior. Do not materialize a
+lazy array to enable native dispatch.
 
 ### Preserve existing Python calls and add minimum
 
@@ -117,8 +90,6 @@ The installed adapter should hide that argument.
 threshold_u16_into(src, level, out)
 maximum_u16_into(src, out)
 minimum_u16_into(src, out)
-maximum_u16_slabs_into(shape_zyx, slabs, z_start, out)
-minimum_u16_slabs_into(shape_zyx, slabs, z_start, out)
 ```
 
 * Preserve `threshold(lib, x, level, out=None)` behavior for UInt16 ranks
@@ -127,18 +98,16 @@ minimum_u16_slabs_into(shape_zyx, slabs, z_start, out)
   Keep .NET inclusive comparison and byte masks. No Boolean marshalling,
   intermediate UInt8 volume, output scan or second pass. Test equality,
   extremes, offsets and vector tails with `threshold-u16.json`.
-* Preserve `maximum(lib, volume, 3, output=out)` and the existing slab
-  shorthand with `(global_z, ZYX array)` pairs. Bind `minimum_into`
+* Preserve `maximum(lib, volume, 3, output=out)`. Bind `minimum_into`
   symmetrically. Start with nonempty 3D UInt16, centered side three,
-  reflect, origin zero, one caller destination. No scratch. Allow a short
-  last group. Then expose Rust's rank 1–4 selected-axis forms as
+  reflect, origin zero, one caller destination and no scratch.
+  Then expose Rust's rank 1–4 selected-axis forms as
   `extrema_u16_into(src, kind, axes, out)`, where kind is min or max.
   A scalar size three covers every axis unless the client limits axes.
 * Test `maximum.json`, positive constants for minimum, singleton dimensions,
-  impulses on both sides of seams, grids with missing corners, partial X
-  and uneven slabs. Verify that a full symmetric cube also matches
+  boundary impulses and odd shapes. Verify that a full symmetric cube also matches
   `morphology.dilate/erode`. Check the actual addresses, one native call
-  per group and zero calls to the old plane loop. Keep the function's
+  per volume and zero calls to the old plane loop. Keep the function's
   missing-size RuntimeError and constructor's ValueError in qim3d.
 
 ## P1 segmentation workflow
@@ -206,14 +175,14 @@ Preserve SciPy's tiny-sigma cutoff in the Python adapter. For an all-skipped
 call the reference still fills a supplied output or returns a fresh array.
 Do not forward the input object. Test sigma 0 and 1e-15 explicitly.
 
-Full XY output groups require the clipped Z radius, two XY planes of typed
+With three active axes, the full-volume call needs two XY planes of typed
 scratch and O(sum of tap lengths) immutable plan storage. Reuse plans.
 Store output dtype after **each** Z, Y, X pass. Match Float64 coefficients
 and accumulation, and UInt16 truncation per pass. Keep XYZ zero-exterior
 round-to-even behavior available separately.
 
 **Acceptance** — Compare intermediate planes and complete results using
-`gaussian-3d.json`, `gaussian-singletons.json`, wide halos, anisotropic
+`gaussian-3d.json`, `gaussian-singletons.json`, wide kernels, anisotropic
 sigma, explicit radius zero, radii around 10 and the review's singleton
 sweep. Value 7 at sigma 2.5 gives 4 on the pinned build. Check math library,
 coefficient normalization and contraction at integer boundaries per
@@ -223,17 +192,16 @@ Float32 behavior before enabling arbitrary floating inputs.
 ### Counts and Otsu
 
 ```text
-histogram_into(src, bins, *, step=None, origin=None)
-merge_counts_into(bins, partial)
+histogram_into(src, bins, *, step=None)
 otsu_level(bins, first_value) -> int
 ```
 
-Use existing typed histogram and checked merge for UInt8, Int8, UInt16
+Use existing typed histograms for UInt8, Int8, UInt16
 and Int16. Start with full dense data and coarseness 1. Overwrite 256 or
 65,536 UInt64 bins from the type minimum (2 or 512 KiB per worker).
-Exclude halos. For stepped reads, sample on the global lattice anchored
+For stepped reads, sample on the lattice anchored
 at zero, matching `volume[::sz, ::sy, ::sx]` without a contiguous copy.
-Preserve partial final blocks. Check overflow before mutating counts.
+Check overflow before mutating counts.
 
 Return the **intensity** of the first maximizing split, including its
 signed offset. Trim outer empty bins, retain interior gaps and match the
@@ -242,7 +210,7 @@ Budget O(bins) work. Current Rust midpoint Otsu returns 5 for [0,0,0,10],
 where qim3d returns 0.0. Preserve constant-image ValueError, coarseness
 validation, warning behavior and float conversion in Python. Test signed
 extremes, sparse gaps, ties, high counts beyond exact Float32 integers,
-empty partials and changing chunk splits against `tests/operations`.
+and uneven sampling steps against `tests/operations`.
 
 ### Components and boxes
 
@@ -252,7 +220,7 @@ label_into(src, connectivity, labels, parents) -> count
 boxes_into(labels, max_label, starts, stops, present)
 ```
 
-Start with dense or borrowed full-domain 3D bool/UInt8, nonzero foreground,
+Start with dense full-domain 3D bool/UInt8, nonzero foreground,
 connectivity 1 (six faces). Bind `objects::connected_components_into`.
 Require exact first-occurrence ZYX numbering, zero background and final
 signed Int32 labels for N < 2³¹ − 2 on the pinned SciPy. A checked UInt32
@@ -269,8 +237,7 @@ checks, crops and filtering with gaps. Test `label-bridge.json`, diagonal
 contacts, byte 255, all-background, labels with gaps and a last-plane
 bridge. Compare exact labels and boxes, including repeated calls after
 public label changes. Full-domain labels and union state are a global
-cost. A streaming implementation needs cross-face equivalences, deterministic
-relabeling and replay or spill before final emission.
+cost.
 
 ## P1 · Local filters and morphology
 
@@ -281,7 +248,7 @@ median_plan(dtype, size, footprint, origin, mode, cval) -> plan
 grey_plan(kind, dtype, footprint, origin, mode, cval) -> plan
 ```
 
-Use the shared region and workspace methods. Start with 3D UInt8, UInt16
+Use the whole-array plan methods. Start with 3D UInt8, UInt16
 and Int32, same dtype, default origin zero and reflect. Accept one of
 a size tuple or Boolean footprint for median. Begin with sides **2 and 3**.
 For width n, sample offsets `j - floor(n/2) - origin` for j in [0,n).
@@ -304,7 +271,7 @@ must remain separate.
 
 **Acceptance** — A positive singleton 7 stays 7 under reflected median.
 For C-order 1…8 in 2³, size 2 gives 5 at the far corner. Test asymmetric
-impulses, larger-than-image footprints, guards, missing coverage and
+impulses, larger-than-image footprints, guards, short scratch and
 `output=` identity. Check all six `tests/morphology` families.
 `filters.tophat` computes input minus scikit-image white top hat with a
 Euclidean ball, radius 3 by default, optionally inverting before and
@@ -342,8 +309,8 @@ sample_into(src, coords, order, mode, cval, out)
 
 Cover 2D and 3D UInt8, UInt16, Float32 and Float64 first. Orders 0 and
 1, matching output dtype, nearest, constant and grid-constant boundaries.
-Use Float64 coordinates in array order. Coordinates for an arbitrary
-output box can be individual arrays or a leading coordinate axis.
+Use Float64 coordinates in array order. Supply output coordinates as
+individual arrays or a single array with a leading coordinate axis.
 For channel-last slices, support independent scalar planes or explicit
 channel stride. Never treat channels as spatial axes. Keep seeds and
 random plane selection in qim3d.
@@ -358,10 +325,9 @@ random plane selection in qim3d.
   Test identity, a 90° turn, oblique rotations and seeded rectangular
   slices. Check `tests/operations/test_warping.py` and mesh preprocessing.
 * Generate regular coordinates inside the kernel. For nonlinear warps
-  allow bounded coordinate tiles from qim3d first. A 3D Float64 coordinate
-  field alone costs 24N bytes. Query mapped support per box, including
-  interpolation neighbors, and validate coverage before writing. No dense
-  coordinate volume for zoom or affine. Orders 2–5 need a separate spline
+  prefer internal coordinate generation where practical. A 3D Float64
+  coordinate field alone costs 24N bytes. Avoid dense coordinate volumes
+  for zoom or affine. Orders 2–5 need a separate spline
   prefilter and boundary contract with full-line dependencies.
 
 ## P2 · Reductions, derivatives and tensor analysis
@@ -372,7 +338,7 @@ threshold_samples(method, src, step, work) -> float
 positive_stats(src, mask=None) -> (count, mean, centered_sum)
 gaussian_axis_plan(dtype, axis, sigma, radius, order, mode) -> plan
 tensor_plan(dtype, sigma, rho, full) -> plan
-tensor.apply_into(src, origin, values, vectors, work)
+tensor.apply_into(src, values, vectors, work)
 ```
 
 * Cover `isodata`, `li`, `mean`, `minimum`, `triangle` and `yen` in
@@ -390,7 +356,7 @@ tensor.apply_into(src, origin, values, vectors, work)
   state per worker and a tested merge order.
 * Start with Float32/64 Gaussian orders 0 and 1 in nearest and reflect
   modes, then additional orders, active axes in requested order, skipped
-  axes and typed intermediates. Reuse plans across slabs. Pin correlation
+  axes and typed intermediates. Reuse plans across calls. Pin correlation
   direction with an impulse and signed ramp. The current zero-exterior
   StackProcessing axis passes and finite differences are distinct.
 * For 3D structure tensors use the pinned structure-tensor 0.3.4 path.
@@ -400,15 +366,15 @@ tensor.apply_into(src, origin, values, vectors, work)
   Per-axis source support grows by both radii.
 * The six tensor components are private. Let Rust choose their order and
   layout for simplicity, throughput and peak memory. Prefer constructing
-  and diagonalizing the tensor in one native call per output group, writing
-  eigenpairs directly into the final destinations. Bound intermediates to
-  the group plus required halos and publish typed workspace counts. If
+  and diagonalizing the tensor in one native call per volume, writing
+  eigenpairs directly into the final destinations. Bound intermediate storage
+  internally and publish typed workspace counts. If
   separate stages need different component orders, remap references or
   indices without copying pixels. Check that the smallest-vector path
   avoids allocating a full-volume basis or six full-volume tensor fields.
 * qim3d owns the conversion of nonfloating input to Float32, optional
   seed-0 uniform noise in [0, 1e-10) and resulting Float64 promotion.
-  Preserve the global random sequence across partitions. Until verified,
+  Preserve the random sequence. Until verified,
   keep perturbed inputs on the reference path. Write ascending eigenvalues
   (3,Z,Y,X), smallest vector (3,Z,Y,X) or full basis (3,3,Z,Y,X). Permit
   separate output component views. Test constant inputs, noise on/off,
@@ -431,7 +397,7 @@ local_thickness_into(mask, scale, region_mask, out, work)
   sign or virtual Z padding. Rust's signed band cannot substitute. Reuse
   the final distance field where possible plus line scratch. Report any
   extra full-domain fields and axis passes. Test all-zero, all-one,
-  single-voxel, diagonal and long-range nearest sites across splits.
+  single-voxel, diagonal and long-range nearest sites.
 * **Watershed** — Preserve qim3d's at-most-two-unique-values validation.
   First cover Boolean and 0/1 input. Match scikit-image `peak_local_max`
   with original label values, min_distance default 5, border exclusion,
@@ -459,7 +425,7 @@ local_thickness_into(mask, scale, region_mask, out, work)
 | Requested interface | Numerical and memory contract | Acceptance |
 |---|---|---|
 | `dog_candidates(src, min_sigma, max_sigma, sigma_ratio, threshold, threshold_rel, overlap, exclude_border)` | Start with 3D UInt8, UInt16 and Float32 and scalar scales. Match scikit-image intensity conversion, reflected Gaussian scale space, difference divided by ratio minus one, peak ordering and overlap pruning. Use rolling scales plus checked variable candidate storage and replay for global thresholds. Return ordered Z,Y,X,sigma rows. | Compare empty, bright, border, overlapping and equal-score cases. qim3d keeps inversion and sigma × √3. Check both table and Boolean raster. |
-| `spheres_into(rows_zyxr, origin, out)` | Write the union of closed spheres into a 3D Boolean box using clipped bounds and global coordinates. No per-sphere index volume. | Compare every voxel for fractional radii, tangency, clipped spheres and overlaps. |
+| `spheres_into(rows_zyxr, out)` | Write the union of closed spheres into a 3D Boolean volume using clipped bounds and global coordinates. No per-sphere index volume. | Compare every voxel for fractional radii, tangency, clipped spheres and overlaps. |
 | `profile_into(image, src_yx, dst_yx, out)` | Match scikit-image profile_line on 2D and trailing channels, linewidth 1, reflected interpolation, inclusive endpoints and default type-dependent order. Use line-sized storage. | Compare sample count, dtype, reversed and oblique lines and excursions outside. |
 | `lab_to_rgb_into(lab, rgb)` | Optional small Float64 triples with scikit-image defaults, clipping and warnings. Constant scratch. May instead remain a visualization dependency. | Verify existing segmentation palettes, gamut extremes and neutral colors. |
 | `overlay_u8_into(background, foreground, alpha, hide_black, out)` | Optional optimization for packed H×W×3 after qim3d normalization. Skip black when requested, clip then truncate. Avoid per-pixel Python and mask expansion. Keep independent .NET component planes. | Verify zero and unit alpha, channel order, black pixels and rounding against `overlay_rgb_images`. |
@@ -467,19 +433,18 @@ local_thickness_into(mask, scale, region_mask, out, work)
 For full compatibility also inventory the remaining accepted SciPy
 keywords, modes, dtype conversions, 2D and 4D use, legal aliasing, metadata,
 strided arrays and unusual inputs against each supported dependency build.
-Expand one proven combination at a time. Keep `convolve_plane_into` for
-private tests. A future `correlate_f32_slabs_into(shape, slabs, z_start,
-weights, out)` can reuse `convolve_into` with odd Float32 taps in supplied
-order, zero exterior, half-width support and no pixel scratch. Verify
+Expand one proven combination at a time. A future whole-volume
+`correlate_f32_into(src, weights, out)` can reuse `convolve_into` with odd
+Float32 taps in supplied order, zero exterior and no pixel scratch. Verify
 [10,20,30] with taps [1,2,3] gives [80,140,80]. There is no current
 public general convolution, FFT or registration requirement in qim3d.
 
 ## Acceptance for every delivery
 
 1. Specify the exact subset, reference version, output dtype, errors,
-   required region, number of passes and peak workspace **before** code.
+   input shape, number of passes and peak workspace **before** code.
    Add a failing shared fixture first. Include non-cubic, singleton, empty,
-   constant, extreme, seam, last short block, invalid and alias cases.
+   constant, extreme, physical boundary, invalid and alias cases.
 2. Require exact integers, masks, canonical bytes, label IDs and threshold
    selections. For finite Float32 Gaussian and normalized Float32
    correlation use absolute error ≤ 1e-6 + 1e-6 × |reference|, as in the
@@ -490,9 +455,8 @@ public general convolution, FFT or registration requirement in qim3d.
    signed zero and downstream discrete choices separately.
 3. Prove Python dispatch, fallback before writes, guard preservation,
    actual pointers, output identity, no retries after partial failure and
-   input immutability. Vary source splits independently of destination
-   splits. Include missing diagonal cells, oversized radius, cancellation,
-   disjoint workers, singleton lists and growing depth at fixed group size.
+   input immutability. Check one native call per whole image, oversized
+   radii, disjoint concurrent calls and scratch use as depth grows.
 4. Benchmark release builds through unchanged qim3d calls against the
    **original qim3d** implementation. Verify whole outputs before reporting.
    Include the [existing shapes](CHUNKPROCESSING_RESULTS.md), fresh and
