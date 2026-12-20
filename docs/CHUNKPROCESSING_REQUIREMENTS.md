@@ -2,8 +2,8 @@
 
 **For the ChunkProcessing development thread · 20 December 2026**
 
-Target qim3d 1.7.0 at `1625ff3` plus the generic filter integration and
-ChunkProcessing `34aff6c`.
+Direct SciPy audit at qim3d 1.7.0 `53c4ba2` and ChunkProcessing `0ec7362`.
+The original scalar probes used ChunkProcessing `34aff6c`.
 Keep StackProcessing's storage, scheduling, numerical conventions and
 existing .NET calls intact. Implement the native work in ChunkProcessing.
 qim3d will own dispatch, validation, defaults, classes, metadata, saved
@@ -18,6 +18,32 @@ records the earlier inventory. The [measurements](CHUNKPROCESSING_RESULTS.md)
 show why standalone threshold should still prefer NumPy.
 The goal is to replace image-processing calls made directly by qim3d.
 Other packages can continue to use SciPy.
+
+## What blocks removing direct SciPy use
+
+An AST scan of runtime Python under `qim3d/` found 32 call sites in
+12 modules, all using `scipy.ndimage`. These counts describe source
+coverage. They do not measure workload frequency. Four of the 18 distinct
+functions have partial native dispatch. Threshold replaces a NumPy comparison.
+
+| Area | Functions / calls | Outstanding work for full-volume Python calls |
+|---|---:|---|
+| Gaussian, maximum, minimum, median | 4 / 4 | Extend [current subsets](CHUNKPROCESSING.md#whole-array-selection) to floating-point data, other ranks, axes, boundaries, sizes, footprints, origins, Gaussian orders and output conversions. Preserve valid strided and overlapping calls in qim3d. |
+| Sobel | 1 / 3 | The new StackProcessing plane implementation uses normalized smoothing and zero exterior. Provide reflected, unnormalized 2D and 3D magnitude with matching intermediate dtypes. |
+| Grayscale morphology | 6 / 6 | Provide footprint dilation, erosion, opening, closing and both top hats. Directional binary morphology does not reproduce these operations. |
+| Geometry | 3 / 13 | Six `zoom`, six `map_coordinates` and one `rotate` call. Cover endpoint and grid modes, outside samples, rotation shape, coordinate arrays and interpolation orders. See the resize counterexamples below. |
+| Components | 3 / 5 | Bind six-connected labeling, extend to 18 and 26 neighbors, and provide `find_objects` bounds with gaps. qim3d can map `generate_binary_structure` to connectivity directly. |
+| Distance | 1 / 1 | Expose a full unsigned Float64 Euclidean distance transform to background. The signed, truncated Float32 band has different values and coverage. |
+
+For this narrower goal, prioritize these rows over Otsu estimation, tensor
+analysis or watershed flooding. Those operations use other libraries.
+Keep the existing `method="scipy.ndimage"` morphology argument compatible.
+qim3d must also change eager imports and supply a working default and
+fallback for supported public calls before removing the dependency.
+With `QIM3D_BACKEND=require`, blocking only imports issued by qim3d itself
+already fails at `qim3d.filters._common_filter_methods`. Repeat this
+import check across modules and run the public API tests with the same
+guard. Allow the test oracle and third-party packages to import SciPy.
 
 ## Delivery order
 
@@ -170,6 +196,17 @@ document deliberate differences even when no new variant is planned.
    conversion rule to the zoom plan below. Test positive and negative
    half ties, saturation and endpoints without a floating image buffer.
    Keep the existing ties-to-even convention for clients that need it.
+7. **P2 · Nearest resize endpoints.** Use
+   `src = np.arange(8, dtype=np.uint16).reshape(1, 1, 8)`.
+   With default constant exterior, the final sample of
+   `ndimage.zoom(src, (1, 1, 26/8), order=0)` is 0 on the pinned build.
+   `resize_into(src, out, mode="nearest")` with output shape (1,1,26)
+   returns 7 there. The computed coordinate `(7/25)*25` is just above 7
+   and Rust clamps to the endpoint. Keep clamping for the existing API.
+   Test the SciPy zoom variant with and without clamping at physical
+   boundaries. For UInt16 ramps of shape (1,1,w), w = 2…26 and output
+   widths n = 1…27, compare all voxels using zoom factor n/w. Of 675
+   shape pairs, 6 differed for nearest and 155 for linear on this build.
 
 ## P1 segmentation workflow
 
