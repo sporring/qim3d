@@ -1,5 +1,40 @@
 # ChunkProcessing experiment
 
+## Optimized Gaussian · 20 December 2026
+
+**2.65× median speedup over unmodified qim3d 1.7.0** for
+`filters.gaussian(volume, 1.0)` on a 64×96×128 UInt16 volume.
+This compares `6bebbc4` with qim3d `cd3c344` in `require` mode using the
+optimized ChunkProcessing release build `0ec7362`. Both calls allocated
+fresh outputs. Every comparison matched exactly in shape, dtype and
+values before and after timing. We verified one native Gaussian call
+outside timing in each process.
+
+| Process | Original qim3d (ms) | Updated qim3d (ms) | Speedup |
+|---|---:|---:|---:|
+| 1 | 22.898 | 6.933 | 3.30× |
+| 2 | 20.440 | 7.563 | 2.70× |
+| 3 | 17.425 | 6.694 | 2.60× |
+| 4 | 17.535 | 6.655 | 2.63× |
+| 5 | 17.545 | 6.621 | 2.65× |
+| 6 | 17.495 | 6.636 | 2.64× |
+| 7 | 18.066 | 6.825 | 2.65× |
+
+The first two processes repeated the [five-filter benchmark](CHUNKPROCESSING.md#local-reproduction-and-status)
+below. A 174 ms original call in the first process prompted five additional
+Gaussian-only runs using the same input, settings and timing loop. We
+retained all seven runs. Each ratio divides the two unrounded process
+medians after two warm-ups and ten measured calls per route, alternating
+order. The headline is the median of those seven ratios. The five
+Gaussian-only runs gave 2.60–2.65×. [Raw timings](chunkprocessing-gaussian.csv)
+include warm-ups.
+
+All 37 strict native filter tests passed. A further 288 comparisons with
+original qim3d matched exactly across the six integer dtypes, shapes
+3×5×W for W in {1, 7, 63, 64, 65, 127, 128, 129}, radii 0, 1, 4, 9,
+10 and 16 and σ = max(0.5, radius/4). Timing conclusions apply only
+to the UInt16 workload above on this Apple M1.
+
 ## Generic scalar binding · 20 December 2026
 
 Two paired runs compared **unmodified qim3d 1.7.0** (`6bebbc4`) with
