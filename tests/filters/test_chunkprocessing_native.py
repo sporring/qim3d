@@ -225,6 +225,12 @@ assert morphology.white_tophat(a, 2).shape == a.shape
 assert filters.tophat(a, radius=1).shape == a.shape
 assert filters.sobel(a.astype(np.uint16)).dtype == np.float32
 assert filters.sobel(a.astype(np.uint32)).dtype == np.float64
+from qim3d import _spatial, segmentation
+cc = segmentation.connected_components(a)
+assert len(cc) == 1 and len(cc.get_bounding_box()) == 1
+assert _spatial.distance_transform_edt(a)[0, 0, 1] == 1
+assert _spatial.zoom(a, 2, order=1).shape == (6, 10, 14)
+assert filters.gaussian(a, 1, order=(1, 0, 0)).shape == a.shape
 assert "scipy.ndimage" not in sys.modules
 """
     subprocess.run([sys.executable, "-B", "-c", script], check=True)
@@ -813,3 +819,64 @@ def test_mixed_gaussian(native, shape, src_type, dst_type, tol):
         )
     with pytest.raises(NotImplementedError):
         filters.gaussian(src, 0, output=dst)
+
+
+@pytest.mark.parametrize("dtype,tol", [("f4", 2e-5), ("f8", 1e-10)])
+def test_spatial_gaussian(native, dtype, tol):
+    _, lib = native
+    for shape in [(5, 7), (3, 5, 7)]:
+        src = np.random.default_rng(42).random(shape).astype(dtype)
+        dst = np.empty_like(src)
+        for kw in [
+            dict(axes=(0, -1), order=(0, 1), mode="nearest"),
+            dict(axes=(0, -1), order=(1, 0), mode="reflect"),
+            dict(axes=(-1, 0), mode=("constant", "nearest"), cval=2.5),
+            dict(axes=(-1, 0), mode="wrap"),
+        ]:
+            kind = f"f{src.itemsize * 8}"
+            kernel = f"partial_{kind}" if "order" in kw else f"lines_{kind}_{kind}"
+            symbol = f"cp_v1_gaussian_{kernel}"
+            with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+                assert (
+                    filters.Gaussian((1.1, 0.7), radius=(3, 2), output=dst, **kw)(src)
+                    is dst
+                )
+                spy.assert_called_once()
+            expected = ndimage.gaussian_filter(src, (1.1, 0.7), radius=(3, 2), **kw)
+            np.testing.assert_allclose(dst, expected, rtol=tol, atol=tol, strict=True)
+
+
+def test_selected_rank_axes(native):
+    src = np.random.default_rng(42).integers(256, size=(5, 8, 11), dtype="u2")
+    for kind in ("maximum", "minimum", "median"):
+        for kw in [
+            dict(size=3, axes=(0, 2)),
+            dict(size=(4, 3), axes=(-1, 0), origin=(1, -1)),
+            dict(
+                footprint=np.array([[True, False, True], [False, True, True]]),
+                axes=(-1, 0),
+            ),
+            dict(
+                footprint=np.array([[True, False, True], [False, True, True]]),
+                axes=(0, 2),
+            ),
+        ]:
+            expected = getattr(ndimage, kind + "_filter")(src, **kw)
+            np.testing.assert_array_equal(
+                getattr(filters, kind)(src, **kw), expected, strict=True
+            )
+
+
+def test_auto_mixed_spatial_gaussian(native, monkeypatch):
+    _, lib = native
+    src = np.arange(105, dtype="u2").reshape(3, 5, 7)
+    dst = np.empty(src.shape, "f8")
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with patch.object(
+        lib, "cp_v1_gaussian_lines_u16_f64", wraps=lib.cp_v1_gaussian_lines_u16_f64
+    ) as spy:
+        assert filters.gaussian(src, 1, output=dst) is dst
+        spy.assert_called_once()
+    np.testing.assert_allclose(
+        dst, ndimage.gaussian_filter(src, 1, output=np.float64), rtol=2e-12, atol=2e-12
+    )

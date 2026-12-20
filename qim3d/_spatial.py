@@ -1,0 +1,286 @@
+"""Private whole-array segmentation and sampling adapters."""
+
+import logging
+from math import gcd
+
+import numpy as np
+
+from qim3d.filters import _chunkprocessing as cp
+
+_logger = logging.getLogger(__name__)
+
+
+def _binding(operation, src, *, valid=True, order=None):
+    selection = cp.backend()
+    if selection == "original":
+        return None
+    if operation == "boxes":
+        eligible = (
+            cp._dense(src)
+            and src.size
+            and src.ndim == 3
+            and src.dtype in (np.int32, np.intp)
+        )
+    else:
+        eligible = cp._volume(src, False, {}) and (src.ndim == 3 or order is not None)
+    if (
+        not valid
+        or not eligible
+        or (
+            order is not None
+            and not (
+                type(order) is int
+                and order in (0, 1)
+                and (order == 0 or src.dtype.kind != "b")
+            )
+        )
+    ):
+        cp._unsupported(selection, operation)
+        return None
+    adapter, lib = cp._binding(selection, operation)
+    if lib is None:
+        return None
+    if not hasattr(adapter, "label_into") or (
+        order is not None and src.dtype.kind == "f" and not _finite(src)
+    ):
+        cp._unsupported(selection, operation)
+        return None
+    return adapter, lib
+
+
+def _finite(a):
+    # Avoid an image-sized isfinite mask.
+    return np.isfinite(a.min()) and np.isfinite(a.max())
+
+
+def _result(operation, result, out):
+    if result is not out:
+        raise RuntimeError("ChunkProcessing returned an unexpected destination")
+    _logger.debug("%s executed by ChunkProcessing", operation)
+    return out
+
+
+def label(src, connectivity=...):
+    # Only watershed omits the structure. Explicit None in the public
+    # connected_components API must still go through SciPy validation.
+    conn = 1 if connectivity is ... else connectivity
+    binding = _binding(
+        "label", src, valid=isinstance(conn, (int, np.integer)) and conn in (1, 2, 3)
+    )
+    if binding is None:
+        from scipy import ndimage
+
+        structure = (
+            None
+            if connectivity is ...
+            else ndimage.generate_binary_structure(3, connectivity)
+        )
+        return ndimage.label(src, structure=structure)
+    adapter, lib = binding
+    small = src.size < 2**31 - 2
+    labels = np.empty(src.shape, np.int32 if small else np.intp)
+    parents = np.empty(
+        adapter.label_workspace_len(src.shape, int(conn)),
+        np.uint32 if small else np.uintp,
+    )
+    count = adapter.label_into(lib, src, int(conn), labels, parents)
+    _logger.debug("label executed by ChunkProcessing")
+    return labels, count
+
+
+def boxes(labels, index):
+    binding = _binding(
+        "boxes", labels, valid=index is None or isinstance(index, (int, np.integer))
+    )
+    if binding is None:
+        from scipy.ndimage import find_objects
+
+        return find_objects((labels == index).astype(int) if index else labels)
+    adapter, lib = binding
+    # Public labels can change after construction, including gaps in the IDs.
+    n = int(index) if index else max(0, int(labels.max()))
+    starts = np.empty((n, 3), np.intp)
+    stops = np.empty_like(starts)
+    present = np.empty(n, bool)
+    adapter.boxes_into(lib, labels, n, starts, stops, present)
+    _logger.debug("boxes executed by ChunkProcessing")
+    if index:
+        if not present[-1]:
+            return []
+        starts, stops, present = starts[-1:], stops[-1:], present[-1:]
+    return [
+        tuple(map(slice, start, stop)) if found else None
+        for start, stop, found in zip(starts.tolist(), stops.tolist(), present)
+    ]
+
+
+def distance_transform_edt(mask):
+    binding = _binding("distance_transform_edt", mask)
+    if binding is None:
+        from scipy.ndimage import distance_transform_edt
+
+        return distance_transform_edt(mask)
+    adapter, lib = binding
+    out = np.empty(mask.shape, np.float64)
+    return _result("distance_transform_edt", adapter.edt_into(lib, mask, out), out)
+
+
+def _apply(operation, src, plan):
+    out = np.empty(plan.output_shape, src.dtype)
+    return _result(operation, plan.apply_into(src, out), out)
+
+
+def _zoom_shape(src, zoom):
+    if not cp._dense(src) or src.ndim not in (2, 3):
+        return None
+    if isinstance(zoom, (int, float, np.integer, np.floating)):
+        zoom = (zoom,) * src.ndim
+    if not (
+        isinstance(zoom, (list, tuple)) or (type(zoom) is np.ndarray and zoom.ndim == 1)
+    ):
+        return None
+    if len(zoom) != src.ndim or not all(
+        isinstance(f, (int, float, np.integer, np.floating)) and 0 < f < 2**63
+        for f in zoom
+    ):
+        return None
+    return tuple(int(round(n * f)) for n, f in zip(src.shape, zoom))
+
+
+def zoom(input, zoom, order, mode="constant", grid_mode=False, prefilter=True):
+    shape = None if cp.backend() == "original" else _zoom_shape(input, zoom)
+    binding = _binding(
+        "zoom",
+        input,
+        order=order,
+        valid=shape
+        and min(shape) > 0
+        and (mode, grid_mode) in (("constant", False), ("grid-constant", True)),
+    )
+    if binding is not None:
+        adapter, lib = binding
+        plan = adapter.zoom_plan(
+            lib, input.shape, shape, input.dtype, order, mode, 0, grid_mode
+        )
+        return _apply("zoom", input, plan)
+    from scipy import ndimage
+
+    return ndimage.zoom(
+        input, zoom, order=order, mode=mode, grid_mode=grid_mode, prefilter=prefilter
+    )
+
+
+def rotate(src, angle, axes, order):
+    binding = _binding("rotate", src, order=order)
+    if binding is not None:
+        adapter, lib = binding
+        try:
+            plan = adapter.rotate_plan(
+                lib, src.shape, src.dtype, angle, axes=axes, order=order
+            )
+        except ValueError:
+            cp._unsupported(cp.backend(), "rotate")
+        else:
+            return _apply("rotate", src, plan)
+    from scipy import ndimage
+
+    return ndimage.rotate(src, angle, axes, order=order)
+
+
+def _coordinates_supported(src, coords, order, mode, owned):
+    if not (
+        cp._dense(coords)
+        and coords.dtype == np.float64
+        and coords.size
+        and 2 <= coords.ndim <= 4
+        and len(coords) == src.ndim
+        and _finite(coords)
+    ):
+        return False
+    if order != 1 or mode != "nearest" or src.dtype.kind not in "iu":
+        return True
+    # The spatial ABI clamps linear coordinates to [-1, n]. Outside this
+    # range SciPy repeats the edge taps but retains their fractional weights.
+    # Shift by whole pixels into the adjacent exterior interval to preserve
+    # integer half ties. Only touch private coordinate fields, in bounded blocks.
+    for field, n in zip(coords, src.shape):
+        if field.min() >= -1 and field.max() <= n:
+            continue
+        if not owned:
+            return False
+        with np.nditer(
+            field,
+            flags=["external_loop", "buffered"],
+            op_flags=["readwrite"],
+            buffersize=32768,
+        ) as blocks:
+            for block in blocks:
+                base = np.floor(block)
+                block -= base - np.clip(base, -1, n - 1)
+    return True
+
+
+def map_coordinates(src, coords, order, mode="constant", *, owned=False):
+    binding = _binding(
+        "map_coordinates", src, order=order, valid=mode in ("constant", "nearest")
+    )
+    if binding is not None:
+        adapter, lib = binding
+        if _coordinates_supported(src, coords, order, mode, owned):
+            out = np.empty(coords.shape[1:], src.dtype)
+            result = adapter.sample_into(lib, src, coords, order, mode, 0, out)
+            return _result("map_coordinates", result, out)
+        cp._unsupported(cp.backend(), "map_coordinates")
+    from scipy import ndimage
+
+    return ndimage.map_coordinates(src, coords, order=order, mode=mode)
+
+
+def stretch(src, shape, order):
+    binding = _binding("stretch", src, order=order, valid=min(shape) > 0)
+    # linspace sets the last sample exactly. A rounded-down endpoint can
+    # otherwise flip a half-integer interpolated along a different axis.
+    if binding is not None and all(
+        m == 1 or ((n - 1) / (m - 1)) * (m - 1) == n - 1
+        for n, m in zip(src.shape, shape)
+    ):
+        adapter, lib = binding
+        plan = adapter.zoom_plan(lib, src.shape, shape, src.dtype, order, "nearest")
+        return _apply("stretch", src, plan)
+    coords = np.empty((3, *shape), np.float64)
+    for axis, (n, m) in enumerate(zip(src.shape, shape)):
+        coords[axis] = np.linspace(0, n - 1, m).reshape((m,) + (1,) * (2 - axis))
+    return map_coordinates(src, coords, order, "nearest")
+
+
+def shear(src, shifts, order):
+    """Use affine sampling only when linspace steps are exact binary fractions."""
+    if cp.backend() == "original":
+        return NotImplemented
+    # The integer bound keeps intermediate sums exactly representable even
+    # when the binary step denominator is as large as the longest dimension.
+    if max(*src.shape, *(abs(s) for row in shifts for s in row)) >= 2**24:
+        return NotImplemented
+    spans = tuple(max(1, n - 1) for n in src.shape)
+    for row in shifts:
+        for shift, span in zip(row, spans):
+            denominator = span // gcd(2 * shift, span)
+            if denominator & (denominator - 1):  # Not a power of two.
+                return NotImplemented
+    binding = _binding("shear3d", src, order=order)
+    if binding is None:
+        return NotImplemented
+    adapter, lib = binding
+    shifts = np.asarray(shifts, np.float64)
+    matrix = np.eye(3) + 2 * shifts / spans
+    plan = adapter.affine_plan(
+        lib,
+        src.shape,
+        src.shape,
+        src.dtype,
+        matrix,
+        -shifts.sum(axis=1),
+        order,
+        "nearest",
+    )
+    return _apply("shear3d", src, plan)

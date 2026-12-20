@@ -19,8 +19,8 @@ from ome_zarr.writer import (
     CurrentFormat,
     write_multiscale,
 )
-from scipy.ndimage import zoom
 
+from qim3d import _spatial
 from qim3d.utils._progress_bar import OmeZarrExportProgressBar
 
 _logger = logging.getLogger(__name__)
@@ -47,19 +47,19 @@ class OMEScaler(
         self.method = method
 
     def scaleZYX(self, base: da.Array):
-        """Downsample using :func:`scipy.ndimage.zoom`."""
+        """Downsample each level with endpoint-aligned interpolation."""
         rv = [base]
         _logger.info(f"- Scale 0: {rv[-1].shape}")
 
         for i in range(self.max_layer):
-            rv.append(zoom(rv[-1], zoom=1 / self.downscale, order=self.order))
+            rv.append(_spatial.zoom(rv[-1], zoom=1 / self.downscale, order=self.order))
             _logger.info(f"- Scale {i + 1}: {rv[-1].shape}")
 
         return list(rv)
 
     def scaleZYXdask(self, base: da.Array):
         """
-        Downsample a 3D volume using Dask and scipy.ndimage.zoom.
+        Downsample a 3D volume using Dask and grid-aligned interpolation.
 
         This method performs multi-scale downsampling on a 3D dataset, generating image pyramids. It processes the data in chunks using Dask.
 
@@ -71,7 +71,7 @@ class OMEScaler(
 
         The downsampling process occurs scale by scale, using the following steps:
         - For each scale, the array is resized based on the downscale factor, computed as a function of the current scale level.
-        - The `scipy.ndimage.zoom` function is used to perform interpolation, with chunk-wise processing handled by Dask's `map_blocks` function.
+        - Dask maps grid-constant interpolation over individual chunks, preserving the existing exterior at every chunk edge.
         - The output is rechunked to match the input volume's original chunk size.
 
 
@@ -99,7 +99,7 @@ class OMEScaler(
 
             def resize_chunk(chunk, scale_factors, order):
                 # print(f"zoom factors: {scale_factors}")
-                resized_chunk = zoom(
+                resized_chunk = _spatial.zoom(
                     chunk,
                     zoom=scale_factors,
                     order=order,
@@ -121,6 +121,10 @@ class OMEScaler(
                 scale_factors,
                 order,
                 chunks=new_chunk_size,
+                # The output dtype is unchanged. Avoid dispatching native
+                # interpolation on Dask's empty shape-inference arrays.
+                dtype=vol.dtype,
+                meta=np.empty((0,) * vol.ndim, dtype=vol.dtype),
             )[output_slices]
 
             # Rechunk the output to match the input

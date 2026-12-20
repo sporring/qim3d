@@ -28,10 +28,10 @@ from ipywidgets.widgets import Output, Widget
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from mpl_toolkits.axes_grid1 import make_axes_locatable
-from scipy import ndimage
 
 import qim3d
 import qim3d.operations
+from qim3d import _spatial
 from qim3d._types import ColormapLike, PathLike
 from qim3d.utils._decorators import coarseness
 
@@ -2487,7 +2487,7 @@ class IsoSurface:
         zoom_factor = resolution / max_size
 
         # Resize the full volume
-        vol_zoomed = ndimage.zoom(
+        vol_zoomed = _spatial.zoom(
             input=self.vol_full,
             zoom=zoom_factor,
             order=0,

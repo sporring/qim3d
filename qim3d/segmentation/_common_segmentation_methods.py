@@ -45,16 +45,20 @@ def watershed(
         ```
         ![operations-watershed_after](../../assets/screenshots/operations-watershed_after.png)
     """
-    import scipy
     import skimage
 
-    if len(np.unique(binary_volume)) > 2:
+    from qim3d import _spatial
+
+    if (
+        not (type(binary_volume) is np.ndarray and binary_volume.dtype == bool)
+        and len(np.unique(binary_volume)) > 2
+    ):
         raise ValueError(
             "binary_volume has to be binary volume - it must contain max 2 unique values."
         )
 
     # Compute distance transform of binary volume
-    distance = scipy.ndimage.distance_transform_edt(binary_volume)
+    distance = _spatial.distance_transform_edt(binary_volume)
 
     # Find peak coordinates in distance transform
     coords = skimage.feature.peak_local_max(
@@ -66,11 +70,12 @@ def watershed(
     mask[tuple(coords.T)] = True
 
     # Label peaks
-    markers, _ = scipy.ndimage.label(mask)
+    markers, _ = _spatial.label(mask)
 
     # Apply watershed segmentation
+    np.negative(distance, out=distance)
     labeled_volume = skimage.segmentation.watershed(
-        -distance, markers=markers, mask=binary_volume
+        distance, markers=markers, mask=binary_volume
     )
 
     # Extract number of objects found

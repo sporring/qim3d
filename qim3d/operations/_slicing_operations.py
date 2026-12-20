@@ -1,7 +1,8 @@
 import logging
 
 import numpy as np
-from scipy.ndimage import map_coordinates
+
+from qim3d import _spatial
 
 _logger = logging.getLogger(__name__)
 
@@ -203,38 +204,23 @@ class _Slicer:
         self, volume: np.ndarray, width: int, length: int, axis: int = 0, order: int = 1
     ) -> np.ndarray:
         """Override to accept separate width/length for the slice."""
-        # compute the interpolation coords once, but allow distinct dims
-        coords = self.get_interpolation_coords(slice_width=width)
-        # coords has shape (3, width, width); we need (3, width, length)
-        # so rebuild it replacing one axis:
         start_w = int(-np.floor(width / 2))
         start_l = int(-np.floor(length / 2))
         idx_w = np.linspace(start_w, start_w + width - 1, width)
         idx_l = np.linspace(start_l, start_l + length - 1, length)
-        # basis vectors:
-        v = self.v[:, None, None]
-        w = self.w[:, None, None]
-        origin = self.origin[:, None, None]
-        # build new 3×width×length coords:
-        x = v * idx_w[None, :, None] + w * idx_l[None, None, :] + origin
-        y = (
-            self.u[:, None, None] * idx_w[None, :, None]
-            + w * idx_l[None, None, :]
-            + origin
+        first, second = ((self.v, self.w), (self.u, self.w), (self.u, self.v))[axis]
+        coords = (
+            first[:, None, None] * idx_w[None, :, None]
+            + second[:, None, None] * idx_l[None, None, :]
         )
-        z = (
-            self.u[:, None, None] * idx_w[None, :, None]
-            + self.v[:, None, None] * idx_l[None, None, :]
-            + origin
-        )
-        new_coords = np.stack([x, y, z], axis=0)
+        coords += self.origin[:, None, None]
         # interpolate
         if volume.ndim > 3:
             # color channels last
             return np.moveaxis(
                 np.array(
                     [
-                        map_coordinates(volume[..., c], new_coords[axis], order=order)
+                        _spatial.map_coordinates(volume[..., c], coords, order=order)
                         for c in range(volume.shape[-1])
                     ]
                 ),
@@ -242,7 +228,7 @@ class _Slicer:
                 -1,
             )
         else:
-            return map_coordinates(volume, new_coords[axis], order=order)
+            return _spatial.map_coordinates(volume, coords, order=order)
 
     def update_volume(self, data, volume, axis=0):
         """

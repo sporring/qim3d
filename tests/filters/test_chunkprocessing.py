@@ -149,7 +149,7 @@ def test_layouts(fallback, volume, tmp_path):
 @pytest.mark.parametrize(
     "options",
     [
-        {"size": 3, "axes": (0, 2)},
+        {"size": 3, "axes": (0, 2), "mode": ("nearest", "wrap")},
         {"size": 3, "mode": "grid-wrap"},
         {"footprint": np.eye(3, dtype=np.uint8)[None]},
         {"size": 3, "output": np.float32},
@@ -346,7 +346,7 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
 def test_gaussian_options(fallback, volume):
     for options in (
         dict(order=1),
-        dict(axes=(2, 0)),
+        dict(axes=(2, 0), order=(1, 0)),
         dict(mode="constant", cval=-1),
     ):
         np.testing.assert_array_equal(
@@ -555,7 +555,14 @@ def test_float64_invalid_destinations(fallback):
         filters.gaussian(a, 1, output=a[0])
 
 
-def test_auto_mixed_gaussian_keeps_faster_reference(fallback, volume):
+def test_auto_mixed_gaussian_legacy_fallback(monkeypatch, volume):
+    from qim3d.filters import _chunkprocessing
+
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    legacy = SimpleNamespace(
+        gaussian_zyx_into=lambda *a, **k: pytest.fail("legacy mixed kernel")
+    )
+    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
     out = np.empty(volume.shape, dtype=np.float64)
     assert filters.gaussian(volume, 1, output=out) is out
     np.testing.assert_array_equal(

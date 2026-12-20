@@ -5,11 +5,11 @@ import ipywidgets as widgets
 import k3d
 import matplotlib.pyplot as plt
 import numpy as np
-import scipy.ndimage
 from IPython.display import display
 from numpy.typing import DTypeLike
 
 import qim3d
+from qim3d import _spatial
 from qim3d.utils import scale_to_float16
 
 _logger = logging.getLogger(__name__)
@@ -547,7 +547,7 @@ def volume(
 
     # Scale up the volume of volume to size
     if final_shape:
-        generated_vol = scipy.ndimage.zoom(
+        generated_vol = _spatial.zoom(
             generated_vol, np.array(final_shape) / np.array(base_shape), order=order
         )
 

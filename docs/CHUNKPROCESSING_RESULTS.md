@@ -1,5 +1,89 @@
 # ChunkProcessing experiment
 
+## Whole-volume spatial release · 20 December 2026
+
+Compared unmodified public qim3d functions from `6bebbc4` with
+`8a41ebf` plus this integration on `chunkProcessingBackend`. Built
+ChunkProcessing `988ba24` in release mode from an isolated archive of the
+commit with its matching Python adapter. The two neighboring worktrees
+continued changing independently. These results exclude their local edits.
+
+| Public operation | Speedup over original qim3d | Peak traced MiB, original → integrated |
+|---|---:|---:|
+| Connected components, 6 neighbors | 3.77× | 3.02 → 4.50 |
+| Connected components, 18 neighbors | 3.42× | 3.02 → 4.50 |
+| Connected components, 26 neighbors | 2.96× | 3.02 → 4.50 |
+| All bounding boxes | 2.03× | 0.09 → 0.23 |
+| One bounding box, ID 5 | 4.88× | 6.75 → <0.01 |
+| Watershed including peaks and flooding | 2.09× | 36.75 → 26.20 |
+| Downscale by half, nearest | 1.84× | 0.19 → 0.19 |
+| Stretch X by 4 on each side | 3.81× | 39.84 → 1.60 |
+| Shear X along Z by 4 | 3.42× | 55.51 → 19.51 |
+| Curve warp, X and Y amplitudes 3 and 2 | 2.83× | 67.50 → 19.62 |
+| Center twist, 30° around Z | 3.03× | 73.50 → 24.24 |
+| Gaussian Z partial, Float32 | 3.24× | 3.01 → 3.10 |
+| Gaussian UInt16 → Float32 | 2.09× | 512 bytes line scratch |
+| Gaussian UInt16 → Float64 | 1.73× | 1,024 bytes line scratch |
+
+Peak traced allocations include NumPy buffers during one separate warm
+call. They exclude untraced native storage and do not measure RSS.
+The last two rows give the binding's workspace contract only. Parent
+storage for labels adds 1.50 MiB on this input. All boxes need two
+Intp tables and slice construction. A single ID avoids two full images,
+but the tables still scale with ID. Stretch avoids coordinate fields
+on this shape. The measured shear uses explicit coordinates to preserve
+linspace arithmetic. Warps benefit from smaller broadcast grids in
+qim3d as well as native interpolation. The watershed comparison includes
+skipping a redundant unique-value scan on Boolean input and reusing the
+distance buffer for negation. Peak selection and flooding still use
+scikit-image.
+
+### Protocol and compatibility
+
+Apple M1, macOS arm64, CPython 3.12.16, NumPy 2.5.5, SciPy 1.18.1,
+Rust 1.100.1, one worker with the thread limits in the
+[reproduction commands](CHUNKPROCESSING.md). Use the
+[spatial benchmark](../scripts/benchmark_spatial.py) and the
+[array-filter benchmark](../scripts/benchmark_array_filters.py) with
+`--mixed`. The latter measured the optimized kernels under strict
+selection before automatic dispatch was enabled. Inputs were 64×96×128,
+seed 20261220, uniform UInt16 for warps and mixed smoothing, normalized
+Float32 for the partial and a Boolean array with 528 separated 5×7×7
+objects for segmentation. Gaussian σ = 1. Alternate execution order,
+exclude two warm-ups and divide the original median by the integrated
+median over ten runs. Time complete public calls with new outputs.
+Check all results before timing and require one call to each expected
+native symbol, including both EDT and labeling for watershed. Require
+exact integer and Boolean results. The partial used absolute and
+relative tolerance 2e−5. Mixed smoothing used 1e−6 and 1e−10 for
+Float32 and Float64 respectively.
+
+| Overlapping targeted pytest runs | Result |
+|---|---|
+| Original public baseline before edits | 79 passed |
+| Automatic selection with opt-in native tests | 289 passed |
+| Strict subset including native checks | 192 passed |
+| No binding or library configured | 120 passed, 169 skipped |
+
+The new adapter paired with the older `b4f0f3e` library was rejected
+before dispatch. The matched older pair still ran maximum. It used the
+reference path in auto for unsupported new requests and rejected them
+in require mode. The fresh-interpreter check blocks SciPy for eligible filters, morphology,
+component labels, boxes, EDT and zoom. OME-Zarr graph construction made
+zero native calls, followed by one per dense block on execution. The
+[segmentation workflow](CHUNKPROCESSING_REQUIREMENTS.md#p1-segmentation-workflow)
+gave the same threshold 13775, 568 foreground voxels, two objects and
+identical boxes on both paths. Otsu estimation still uses scikit-image.
+
+A separate integer sweep against original qim3d warps and the corresponding
+ndimage zoom and rotation calls matched all 1,800 outputs across ten
+shapes, UInt8, UInt16 and Int16. It covered both zoom conventions, order
+0 and 1 warps and linear rotations. Another 1,350 endpoint comparisons
+matched for UInt16 ramps of widths 2–26 resized to widths 1–27 at both
+orders. These are local results. Keep SciPy available for unsupported
+requests, including splines, exceptional filter inputs and strided views.
+The following sections record earlier snapshots.
+
 ## Dense rectangles, integer Sobel and tensors · 20 December 2026
 
 Compared the public calls in unmodified qim3d 1.7.0 (`6bebbc4`) with

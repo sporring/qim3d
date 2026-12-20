@@ -430,13 +430,15 @@ def gaussian(
 
     For compatible 2D and 3D inputs, qim3d prefers ChunkProcessing when
     available. It uses Z, Y, X order and reflects edges by default.
-    A single nearest, constant, mirror or wrap mode is also supported. Fused arithmetic can change integer values
-    slightly compared with SciPy, especially near a threshold.
+    Smoothing supports nearest, constant, mirror and wrap boundaries,
+    including a mode per selected axis. Requested axis order is preserved
+    even when that requires slower strided passes. Fused arithmetic can
+    change integer values slightly, especially near a threshold.
 
-    In require mode, a compatible binding can also smooth UInt8 and
-    UInt16 into Float32 or Float64, preserving fractions between passes.
-    Automatic selection keeps the faster SciPy path for these conversions.
-    Derivatives use `scipy.ndimage.gaussian_filter` in automatic mode.
+    Current bindings can smooth UInt8 and UInt16 into Float32 or Float64,
+    preserving fractions between passes. One first partial on Float32 or
+    Float64 uses the sampled Gaussian derivative in increasing axis order
+    with reflect or nearest boundaries. Other derivatives use SciPy in auto.
     With `dask=True`, qim3d uses `dask_image.ndfilters.gaussian_filter`.
 
     Args:

@@ -1,0 +1,131 @@
+"""Measure public qim3d calls relative to the original source files."""
+
+import argparse
+import os
+import runpy
+import tracemalloc
+from contextlib import ExitStack
+from pathlib import Path
+from statistics import median
+from unittest.mock import patch
+
+import numpy as np
+
+from qim3d import filters, operations, segmentation
+from qim3d.filters import _chunkprocessing as cp
+from qim3d.utils._misc import downscale_img
+from scripts.benchmark_maximum_calls import sample
+
+
+def peak(call):
+    tracemalloc.start()
+    try:
+        call()
+        return tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "original", type=Path, help="directory with original qim3d modules"
+    )
+    args = parser.parse_args()
+
+    def original(module, name):
+        return runpy.run_path(str(args.original / f"_{module}.py"))[name]
+
+    os.environ["QIM3D_BACKEND"] = "require"
+    _, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    rng = np.random.default_rng(20261220)
+    a = rng.integers(65536, size=(64, 96, 128), dtype="u2")
+    f = rng.random(a.shape, dtype="f4")
+    mask = np.zeros(a.shape, bool)
+    for z in range(2, 60, 10):
+        for y in range(2, 92, 12):
+            for x in range(2, 124, 12):
+                mask[z : z + 5, y : y + 7, x : x + 7] = True
+    mask.flags.writeable = a.flags.writeable = f.flags.writeable = False
+
+    def compare(label, control, native, *symbols, tol=0):
+        expected = control()
+        with ExitStack() as stack:
+            for name in symbols:
+                symbol = "cp_v1_" + name
+                spy = stack.enter_context(
+                    patch.object(lib, symbol, wraps=getattr(lib, symbol))
+                )
+                stack.callback(spy.assert_called_once)
+            actual = native()
+        if isinstance(expected, list):
+            assert actual == expected
+        else:
+            if isinstance(expected, tuple):
+                assert actual[1] == expected[1]
+                actual, expected = actual[0], expected[0]
+            np.testing.assert_allclose(
+                actual, expected, rtol=tol, atol=tol, strict=True
+            )
+        timings = sample([("original", control, 1), ("native", native, 1)])
+        old, new = timings["original"], timings["native"]
+        speedup = median(old[2:]) / median(new[2:])
+        print(
+            f"{label} {speedup:.2f}×  peak MiB {peak(control):.2f}/{peak(native):.2f}  "
+            f"warm-up ratios {old[0] / new[0]:.2f}/{old[1] / new[1]:.2f}",
+            flush=True,
+        )
+
+    old_cc = original("connected_components", "connected_components")
+    for conn in (1, 2, 3):
+        compare(
+            f"connectivity {conn}",
+            lambda: old_cc(mask, conn).labels,
+            lambda: segmentation.connected_components(mask, conn).labels,
+            "label_u8",
+        )
+    before = old_cc(mask)
+    after = segmentation.connected_components(mask)
+    compare("all boxes", before.get_bounding_box, after.get_bounding_box, "boxes_i32")
+    compare(
+        "one box",
+        lambda: before.get_bounding_box(5),
+        lambda: after.get_bounding_box(5),
+        "boxes_i32",
+    )
+    watershed = original("common_segmentation_methods", "watershed")
+    compare(
+        "watershed",
+        lambda: watershed(mask),
+        lambda: segmentation.watershed(mask),
+        "edt_u8",
+        "label_u8",
+    )
+    downscale = original("misc", "downscale_img")
+    compare(
+        "downscale",
+        lambda: downscale(a, a.size // 8),
+        lambda: downscale_img(a, a.size // 8),
+        "sample_u16",
+    )
+    for name, kwargs in [
+        ("stretch", dict(x_stretch=4)),
+        ("shear3d", dict(x_shift_z=4)),
+        ("curve_warp", dict(x_amp=3, y_amp=2)),
+        ("center_twist", dict(rotation_angle=30)),
+    ]:
+        old = original("volume_operations", name)
+        new = getattr(operations, name)
+        compare(name, lambda: old(a, **kwargs), lambda: new(a, **kwargs), "sample_u16")
+    gaussian = original("common_filter_methods", "gaussian")
+    compare(
+        "Gaussian partial",
+        lambda: gaussian(f, 1, order=(1, 0, 0)),
+        lambda: filters.gaussian(f, 1, order=(1, 0, 0)),
+        "gaussian_partial_f32",
+        tol=2e-5,
+    )
+
+
+if __name__ == "__main__":
+    main()

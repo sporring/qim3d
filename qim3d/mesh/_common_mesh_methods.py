@@ -2,11 +2,11 @@ import io
 
 import numpy as np
 import pyvista as pv
-import scipy
-import scipy.ndimage
 from pygel3d import hmesh
 from pytetwild import tetrahedralize_pv
 from pyvista import PolyData, UnstructuredGrid
+
+from qim3d import _spatial
 
 
 class VolumeMesh(UnstructuredGrid):
@@ -174,7 +174,7 @@ def from_volume(
         raise ValueError(msg)
 
     # Apply scaling to adjust mesh resolution
-    volume = scipy.ndimage.zoom(volume, zoom=mesh_precision, order=0)
+    volume = _spatial.zoom(volume, zoom=mesh_precision, order=0)
 
     if backend == "pyvista":
         grid = pv.ImageData(dimensions=volume.shape)

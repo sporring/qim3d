@@ -1,5 +1,6 @@
 import numpy as np
-import scipy
+
+from qim3d import _spatial
 
 
 def pad(
@@ -247,8 +248,17 @@ def shear3d(
 
     n, h, w = volume.shape
 
-    # Create coordinate grid
-    z, y, x = np.mgrid[0:n, 0:h, 0:w]
+    shifts = (
+        (0, z_shift_y, z_shift_x),
+        (y_shift_z, 0, y_shift_x),
+        (x_shift_z, x_shift_y, 0),
+    )
+    result = _spatial.shear(volume, shifts, order)
+    if result is not NotImplemented:
+        return result
+
+    # Preserve the order of linspace additions at interpolation ties.
+    z, y, x = np.ogrid[0:n, 0:h, 0:w]
 
     # Generate linearly increasing shift maps
     x_shear_y = np.linspace(-x_shift_y, x_shift_y, h)  # X shift varies along Y
@@ -260,20 +270,16 @@ def shear3d(
     z_shear_x = np.linspace(-z_shift_x, z_shift_x, w)  # Z shift varies along X
     z_shear_y = np.linspace(-z_shift_y, z_shift_y, h)  # Z shift varies along Y
 
-    # Apply pixelwise shifts
-    x_new = x + x_shear_y[y] + x_shear_z[z]
-    y_new = y + y_shear_x[x] + y_shear_z[z]
-    z_new = z + z_shear_x[x] + z_shear_y[y]
-
-    # Stack the new coordinates
-    coords = np.array([z_new, y_new, x_new])
-
-    # Apply transformation
-    sheared_volume = scipy.ndimage.map_coordinates(
-        volume, coords, order=order, mode="nearest"
+    coords = np.empty((3, n, h, w), np.float64)
+    coords[2] = x + x_shear_y[y]
+    coords[2] += x_shear_z[z]
+    coords[1] = y + y_shear_x[x]
+    coords[1] += y_shear_z[z]
+    coords[0] = z + z_shear_x[x]
+    coords[0] += z_shear_y[y]
+    return _spatial.map_coordinates(
+        volume, coords, order=order, mode="nearest", owned=True
     )
-
-    return sheared_volume
 
 
 def curve_warp(
@@ -340,7 +346,7 @@ def curve_warp(
     n, h, w = volume.shape
 
     # Create a coordinate grid for the expanded volume
-    z, y, x = np.mgrid[0:n, 0:h, 0:w]
+    z, y, x = np.ogrid[0:n, 0:h, 0:w]
 
     # Normalize z for smooth oscillations
     z_norm = z / (n - 1)  # Ranges from 0 to 1
@@ -353,9 +359,10 @@ def curve_warp(
     y_new = y + y_amp
 
     # Stack the new coordinates for interpolation and interpolate
-    coords = np.array([z, y_new, x_new])
-    warped_volume = scipy.ndimage.map_coordinates(
-        volume, coords, order=order, mode="nearest"
+    coords = np.empty((3, n, h, w), np.float64)
+    coords[0], coords[1], coords[2] = z, y_new, x_new
+    warped_volume = _spatial.map_coordinates(
+        volume, coords, order=order, mode="nearest", owned=True
     )
 
     return warped_volume
@@ -442,24 +449,7 @@ def stretch(
     new_h = h + 2 * y_stretch
     new_w = w + 2 * x_stretch
 
-    # Generate coordinate grid for the original volume
-    z_grid, y_grid, x_grid = np.meshgrid(
-        np.linspace(0, n - 1, new_n),
-        np.linspace(0, h - 1, new_h),
-        np.linspace(0, w - 1, new_w),
-        indexing="ij",
-    )
-
-    # Stack coordinates and reshape for map_coordinates
-    coords = np.vstack([z_grid.ravel(), y_grid.ravel(), x_grid.ravel()])
-
-    # Perform interpolation
-    stretched_volume = scipy.ndimage.map_coordinates(
-        volume, coords, order=order, mode="nearest"
-    )
-
-    # Reshape back to the new volume dimensions
-    return stretched_volume.reshape((new_n, new_h, new_w))
+    return _spatial.stretch(volume, (new_n, new_h, new_w), order)
 
 
 def center_twist(
@@ -522,8 +512,9 @@ def center_twist(
     n, h, w = volume.shape
 
     # Create a coordinate grid
-    z, y, x = np.mgrid[0:n, 0:h, 0:w]
+    z, y, x = np.ogrid[0:n, 0:h, 0:w]
 
+    coords = np.empty((3, n, h, w), np.float64)
     if axis == "z" or not axis:
         # Normalize
         z_norm = z / (n - 1)
@@ -534,9 +525,9 @@ def center_twist(
         x_center, y_center = w / 2, h / 2
         x_shifted, y_shifted = x - x_center, y - y_center
         # Calculate new coordinates
-        x_rot = x_center + x_shifted * np.cos(angles) - y_shifted * np.sin(angles)
-        y_rot = y_center + x_shifted * np.sin(angles) + y_shifted * np.cos(angles)
-        coords = np.array([z, y_rot, x_rot])
+        coords[2] = x_center + x_shifted * np.cos(angles) - y_shifted * np.sin(angles)
+        coords[1] = y_center + x_shifted * np.sin(angles) + y_shifted * np.cos(angles)
+        coords[0] = z
     elif axis == "x":
         # Normalize
         x_norm = x / (w - 1)
@@ -547,9 +538,9 @@ def center_twist(
         z_center, y_center = n / 2, h / 2
         z_shifted, y_shifted = z - z_center, y - y_center
         # Calculate new coordinates
-        z_rot = z_center + z_shifted * np.cos(angles) - y_shifted * np.sin(angles)
-        y_rot = y_center + z_shifted * np.sin(angles) + y_shifted * np.cos(angles)
-        coords = np.array([z_rot, y_rot, x])
+        coords[0] = z_center + z_shifted * np.cos(angles) - y_shifted * np.sin(angles)
+        coords[1] = y_center + z_shifted * np.sin(angles) + y_shifted * np.cos(angles)
+        coords[2] = x
     elif axis == "y":
         # Normalize
         y_norm = y / (h - 1)
@@ -560,13 +551,13 @@ def center_twist(
         x_center, z_center = w / 2, n / 2
         x_shifted, z_shifted = x - x_center, z - z_center
         # Calculate new coordinates
-        x_rot = x_center + z_shifted * np.sin(angles) + x_shifted * np.cos(angles)
-        z_rot = z_center + z_shifted * np.cos(angles) - x_shifted * np.sin(angles)
-        coords = np.array([z_rot, y, x_rot])
+        coords[2] = x_center + z_shifted * np.sin(angles) + x_shifted * np.cos(angles)
+        coords[0] = z_center + z_shifted * np.cos(angles) - x_shifted * np.sin(angles)
+        coords[1] = y
 
     # Interpolate at new coordinates
-    swirled_volume = scipy.ndimage.map_coordinates(
-        volume, coords, order=order, mode="nearest"
+    swirled_volume = _spatial.map_coordinates(
+        volume, coords, order=order, mode="nearest", owned=True
     )
 
     return swirled_volume

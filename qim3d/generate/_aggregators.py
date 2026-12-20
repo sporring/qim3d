@@ -2,11 +2,11 @@ import logging
 from typing import Literal
 
 import numpy as np
-import scipy.ndimage
 from numpy.typing import DTypeLike
 from tqdm.notebook import tqdm
 
 import qim3d.generate
+from qim3d import _spatial
 
 _logger = logging.getLogger(__name__)
 
@@ -503,7 +503,7 @@ def volume_collection(
             axes = rng.choice(rotation_axes)  # Sample the two axes to rotate around
             _logger.debug(f"- Rotation angle: {angle:.2f} at axes: {axes}")
 
-            blob = scipy.ndimage.rotate(blob, angle, axes, order=1)
+            blob = _spatial.rotate(blob, angle, axes, order=1)
 
         # Place synthetic volume into the collection
         # If positions are specified, place volume at one of the specified positions

@@ -4,9 +4,9 @@ import difflib
 import os
 
 import numpy as np
-from scipy.ndimage import zoom
 
 import qim3d
+from qim3d import _spatial
 
 
 def sizeof(num: float, suffix: str = "B") -> str:
@@ -110,7 +110,7 @@ def downscale_img(img: np.ndarray, max_voxels: int = 512**3) -> np.ndarray:
     zoom_factor = (max_voxels / total_voxels) ** (1 / 3)
 
     # Downscale image
-    return zoom(img, zoom_factor, order=0)
+    return _spatial.zoom(img, zoom_factor, order=0)
 
 
 def scale_to_float16(arr: np.ndarray) -> np.ndarray:

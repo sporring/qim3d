@@ -1,0 +1,260 @@
+"""Whole-volume compatibility and opt-in checks against the spatial ABI."""
+
+import os
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+from scipy import ndimage
+
+from qim3d import operations, segmentation
+from qim3d.filters import _chunkprocessing as cp
+from qim3d.operations._slicing_operations import _Slicer
+
+
+@pytest.fixture
+def native(monkeypatch):
+    if os.getenv("QIM3D_TEST_NATIVE") != "1":
+        pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    adapter, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    assert lib is not None
+    return adapter, lib
+
+
+@pytest.fixture
+def volume():
+    a = np.random.default_rng(42).integers(0, 65536, (5, 6, 9), dtype="u2")
+    a.flags.writeable = False
+    return a
+
+
+def test_spatial_fallback(monkeypatch, volume):
+    from qim3d import _spatial
+
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
+    mask = volume > 40000
+    np.testing.assert_array_equal(
+        segmentation.connected_components(mask).labels, ndimage.label(mask)[0]
+    )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        segmentation.connected_components(mask)
+    monkeypatch.setattr(cp, "_load", lambda path: (object(), object()))
+    with pytest.raises(NotImplementedError):
+        _spatial.zoom(volume, 2, order=1)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    np.testing.assert_array_equal(
+        _spatial.zoom(volume, 2, order=1), ndimage.zoom(volume, 2, order=1)
+    )
+    monkeypatch.setattr(
+        cp, "_load", lambda path: pytest.fail("unexpected native probe")
+    )
+    for src, factor, order in [
+        (volume.T, 2, 0),
+        (volume[::-1], 2, 1),
+        (volume, 2, 3),
+        (volume, 0.01, 1),
+        (mask, 2, 1),
+        (volume.astype(">u2"), 1, 0),
+    ]:
+        np.testing.assert_array_equal(
+            _spatial.zoom(src, factor, order=order),
+            ndimage.zoom(src, factor, order=order),
+        )
+    with pytest.raises(RuntimeError):
+        segmentation.connected_components(mask[0])
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    segmentation.connected_components(mask)
+
+
+@pytest.mark.parametrize("connectivity", [1, 2, 3])
+def test_components(native, connectivity):
+    _, lib = native
+    src = np.zeros((4, 5, 11), "f4")
+    src[0, 0, 0] = np.nan
+    src[0, 1, 1] = -1
+    src[1, 2, 2] = src[-1, -1, -1] = 1
+    src.flags.writeable = False
+    labels, count = ndimage.label(
+        src, ndimage.generate_binary_structure(3, connectivity)
+    )
+    with patch.object(lib, "cp_v1_label_f32", wraps=lib.cp_v1_label_f32) as call:
+        cc = segmentation.connected_components(src, connectivity)
+        call.assert_called_once()
+        assert call.call_args.args[3] == src.ctypes.data
+    np.testing.assert_array_equal(cc.labels, labels, strict=True)
+    assert len(cc) == count
+    with patch.object(lib, "cp_v1_boxes_i32", wraps=lib.cp_v1_boxes_i32) as call:
+        assert cc.get_bounding_box() == ndimage.find_objects(labels)
+        call.assert_called_once()
+    assert cc.get_bounding_box(count) == [ndimage.find_objects(labels)[-1]]
+    np.testing.assert_array_equal(cc.get_cc(count, crop=True), np.ones((1, 1, 1), bool))
+    cc.labels[cc.labels == 1] = 0
+    assert cc.get_bounding_box() == ndimage.find_objects(cc.labels)
+    assert cc.get_bounding_box(1) == []
+    cc.labels.fill(0)
+    assert cc.get_bounding_box() == []
+
+
+def test_distance_and_watershed(native, volume, monkeypatch):
+    from qim3d import _spatial
+
+    _, lib = native
+    for src in (volume > 36000, np.ones((2, 1, 3), bool), np.zeros((1, 3, 5), "u1")):
+        np.testing.assert_array_equal(
+            _spatial.distance_transform_edt(src),
+            ndimage.distance_transform_edt(src),
+            strict=True,
+        )
+    mask = volume > 40000
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    labels, n = segmentation.watershed(mask, 1)
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with (
+        patch.object(lib, "cp_v1_edt_u8", wraps=lib.cp_v1_edt_u8) as edt,
+        patch.object(lib, "cp_v1_label_u8", wraps=lib.cp_v1_label_u8) as label,
+    ):
+        actual, count = segmentation.watershed(mask, 1)
+        edt.assert_called_once()
+        label.assert_called_once()
+    assert n == count
+    np.testing.assert_array_equal(actual, labels, strict=True)
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_resampling(native, volume, order):
+    from qim3d import _spatial
+
+    _, lib = native
+    for src in [
+        volume,
+        volume[0],
+        volume[:1].astype("f8"),
+        volume.astype("i2"),
+        volume > 30000,
+    ]:
+        if src.dtype == bool and order:
+            continue
+        for grid in (False, True):
+            kw = dict(
+                grid_mode=grid,
+                mode="grid-constant" if grid else "constant",
+                order=order,
+            )
+            factors = np.array([1.5, 0.5, 1.25][-src.ndim :])
+            expected = ndimage.zoom(src, factors, **kw)
+            actual = _spatial.zoom(src, factors, **kw)
+            tol = 2e-12 if src.dtype.kind == "f" else 0
+            np.testing.assert_allclose(
+                actual, expected, rtol=tol, atol=tol, strict=True
+            )
+    coords = np.array([[0, -0.5, 4, 4.1], [1, 1, 2, 1], [2.5, 3, 8, 3]])
+    for mode in ("constant", "nearest"):
+        kw = dict(order=order, mode=mode)
+        with patch.object(lib, "cp_v1_sample_u16", wraps=lib.cp_v1_sample_u16) as call:
+            result = _spatial.map_coordinates(volume, coords, **kw)
+            call.assert_called_once()
+            assert call.call_args.args[3] == volume.ctypes.data
+            assert call.call_args.args[8] == result.ctypes.data
+        np.testing.assert_array_equal(
+            result, ndimage.map_coordinates(volume, coords, **kw), strict=True
+        )
+
+
+@pytest.mark.parametrize("angle", [17.25, 30, 45, 90, -180])
+def test_rotation(native, volume, angle):
+    from qim3d import _spatial
+
+    axes = np.array([2, 0])
+    np.testing.assert_array_equal(
+        _spatial.rotate(volume, angle, axes, order=1),
+        ndimage.rotate(volume, angle, axes, order=1),
+        strict=True,
+    )
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_warps(native, monkeypatch, volume, order):
+    _, lib = native
+    slicer = _Slicer(volume.shape)
+    slicer.update_orientation_vectors(np.array([1.0, 2.0, 3.0]))
+    calls = [
+        lambda: operations.stretch(volume, 3, -1, 1, order=order),
+        lambda: operations.shear3d(volume, 2, -3, 1, 2, -1, 3, order=order),
+        lambda: operations.shear3d(volume, x_shift_z=1, order=order),
+        lambda: operations.curve_warp(volume, 1.25, -2.5, order=order),
+    ]
+    calls += [
+        lambda axis=axis: operations.center_twist(volume, 37, axis, order)
+        for axis in "xyz"
+    ]
+    calls += [
+        lambda axis=axis: slicer.get_slice(volume, 7, 11, axis, order)
+        for axis in range(3)
+    ]
+    for fn in calls:
+        monkeypatch.setenv("QIM3D_BACKEND", "original")
+        expected = fn()
+        monkeypatch.setenv("QIM3D_BACKEND", "require")
+        with patch.object(lib, "cp_v1_sample_u16", wraps=lib.cp_v1_sample_u16) as call:
+            actual = fn()
+            call.assert_called_once()
+        np.testing.assert_array_equal(actual, expected, strict=True)
+
+
+def test_no_grids_or_retry(native, monkeypatch, volume):
+    _, lib = native
+    monkeypatch.setattr(np, "meshgrid", lambda *a, **kw: pytest.fail("dense grid"))
+    operations.stretch(volume, 1)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with patch.object(lib, "cp_v1_sample_u16", return_value=3) as call:
+        with pytest.raises(RuntimeError, match="Native execution"):
+            operations.stretch(volume, 1)
+        call.assert_called_once()
+
+
+def test_ome_zoom_stays_lazy(native, monkeypatch):
+    import dask.array as da
+
+    from qim3d.io._ome_zarr import OMEScaler
+
+    _, lib = native
+    src = np.arange(8 * 12 * 16, dtype="u2").reshape(8, 12, 16)
+    blocks = da.from_array(src, chunks=(4, 6, 8)).map_blocks(
+        np.ascontiguousarray, dtype=src.dtype
+    )
+    scaler = OMEScaler(order=1, max_layer=1)
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    reference = scaler.scaleZYXdask(blocks)[-1]
+    expected = reference.compute(scheduler="synchronous")
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with patch.object(lib, "cp_v1_sample_u16", wraps=lib.cp_v1_sample_u16) as call:
+        result = scaler.scaleZYXdask(blocks)[-1]
+        assert result.chunks == reference.chunks
+        call.assert_not_called()
+        np.testing.assert_array_equal(
+            result.compute(scheduler="synchronous"), expected, strict=True
+        )
+        assert call.call_count == 8
+    np.testing.assert_array_equal(
+        scaler.scaleZYX(src)[-1], ndimage.zoom(src, 0.5, order=1), strict=True
+    )
+
+
+def test_sampling_borrowed_coordinates(native, monkeypatch, volume):
+    from qim3d import _spatial
+
+    coords = np.array([[5.1], [4.5], [-0.6]])
+    coords.flags.writeable = False
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    actual = _spatial.map_coordinates(volume, coords, 1, "nearest")
+    np.testing.assert_array_equal(
+        actual, ndimage.map_coordinates(volume, coords, order=1, mode="nearest")
+    )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError):
+        _spatial.map_coordinates(volume, coords, 1, "nearest")
+    with pytest.raises(NotImplementedError):
+        _spatial.map_coordinates(volume, np.full((3, 1), np.nan), 0)

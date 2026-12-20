@@ -1,14 +1,17 @@
-import matplotlib.pyplot as plt
 import numpy as np
-from scipy.ndimage import find_objects, generate_binary_structure, label
+
+from qim3d import _spatial
 
 
 class LabeledVolume:
     def __init__(self, labels: np.ndarray):
+        self._initialize(labels, labels.max())
+
+    def _initialize(self, labels, count):
         self.labels = labels
         self.shape = labels.shape
         self._sizes = None
-        self._count = self.labels.max()
+        self._count = count
 
     @property
     def sizes(self) -> np.ndarray:
@@ -50,6 +53,8 @@ class LabeledVolume:
 
     def sizes_histogram(self) -> None:
         """Plot the distribution of the sizes of the labels."""
+        import matplotlib.pyplot as plt
+
         vals = self.sizes[1:]
         bins = np.logspace(np.log10(vals.min()), np.log10(vals.max()), 50)
         plt.hist(vals, bins=bins, edgecolor="white", color="orange")
@@ -70,10 +75,11 @@ class ConnectedComponents(LabeledVolume):
             connectivity (int, optional): Controls the squared distance of connectivity. Can range from 1 to 3.
 
         """
-        labels, count = label(
-            vol, structure=generate_binary_structure(rank=3, connectivity=connectivity)
-        )
-        super().__init__(labels)
+        labels, count = _spatial.label(vol, connectivity)
+        if labels.size:
+            self._initialize(labels, count)
+        else:
+            super().__init__(labels)  # Preserve the empty reduction error.
 
     def get_cc(self, index: int | None = None, crop: bool = False) -> np.ndarray:
         """
@@ -89,23 +95,16 @@ class ConnectedComponents(LabeledVolume):
             np.ndarray: The connected component as a binary mask.
 
         """
-        if index is None:
-            volume = self.labels
-        elif index == "random":
+        if index == "random":
             index = np.random.randint(1, len(self) + 1)
-            volume = self.labels == index
-        else:
+        if index is not None:
             assert 1 <= index <= len(self), (
                 "Index out of range. Needs to be in range [1, cc_count]."
             )
-            volume = self.labels == index
-
+        labels = self.labels
         if crop:
-            # As we index get_bounding_box element 0 will be the bounding box for the connected component at index
-            bbox = self.get_bounding_box(index)[0]
-            volume = volume[bbox]
-
-        return volume
+            labels = labels[self.get_bounding_box(index)[0]]
+        return labels if index is None else labels == index
 
     def get_bounding_box(self, index: int | None = None) -> list[tuple]:
         """
@@ -121,9 +120,7 @@ class ConnectedComponents(LabeledVolume):
 
         if index:
             assert 1 <= index <= len(self), "Index out of range."
-            return find_objects((self.labels == index).astype(int))
-        else:
-            return find_objects(self.labels)
+        return _spatial.boxes(self.labels, index)
 
 
 def connected_components(

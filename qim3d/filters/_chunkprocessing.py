@@ -50,7 +50,35 @@ def _load(path):
         )
     ):
         return None, None
+    spatial = hasattr(_native, "label_into")
+    if spatial and not all(
+        hasattr(_native, name)
+        for name in (
+            "label_workspace_len",
+            "boxes_into",
+            "edt_into",
+            "zoom_plan",
+            "affine_plan",
+            "rotate_plan",
+            "sample_into",
+            "gaussian_into",
+        )
+    ):
+        return None, None
+    symbols = ["boxes_i32", "boxes_intp"] if spatial else []
     for kind in _native._TYPES.values():
+        if spatial:
+            symbols.append(f"sample_{kind}")
+            if kind != "mask":
+                symbols.extend(
+                    (f"label_{kind}", f"edt_{kind}", f"gaussian_lines_{kind}_{kind}")
+                )
+            if kind in ("f32", "f64"):
+                symbols.append(f"gaussian_partial_{kind}")
+            if kind in ("u8", "u16"):
+                symbols.extend(
+                    (f"gaussian_lines_{kind}_f32", f"gaussian_lines_{kind}_f64")
+                )
         ops = ["maximum", "minimum", "median"]
         if kind != "mask":
             ops.append("gaussian")
@@ -75,6 +103,8 @@ def _load(path):
             lib, "cp_v1_" + _native._threshold_name(kind)
         ):
             return None, None
+    if not all(hasattr(lib, "cp_v1_" + name) for name in symbols):
+        return None, None
     return _native, lib
 
 
@@ -161,6 +191,9 @@ def _dispatch(
     adapter, lib = _binding(selection, operation)
     if lib is None:
         return NotImplemented
+    spatial = hasattr(adapter, "label_into")
+    if not spatial and ("axes" in kwargs or (plan and "axes" in plan)):
+        return _unsupported(selection, operation)
     if plan is not None:
         if (
             selection == "auto"
@@ -186,6 +219,8 @@ def _dispatch(
         params = (src.dtype,) if operation == "median" else (operation, src.dtype)
         try:
             prepared = call(lib, *params, **plan)
+            if "axes" in plan:
+                prepared.workspace(src.shape)  # Resolve rank-dependent validation.
         except ValueError:
             # Only argument validation here. Let SciPy handle invalid requests
             # with its own exception types. No image has been passed yet.
@@ -193,7 +228,11 @@ def _dispatch(
 
     if dtype is None:
         dtype = np.bool_ if operation == "threshold" else src.dtype
-    elif dtype != src.dtype and not _mixed_gaussian(call, lib):
+    elif (
+        dtype != src.dtype
+        and not spatial
+        and (selection != "require" or not _mixed_gaussian(call, lib))
+    ):
         return _unsupported(selection, operation)
     if operation == "sobel" and src.dtype.kind in "iu":
         if not _has_analysis_api(adapter):
@@ -209,7 +248,12 @@ def _dispatch(
         out = np.empty(src.shape, dtype=dtype)
     dst = out
     # General plans and Sobel need the true rank. Legacy fast paths use ZYX.
-    if plan is None and operation not in ("threshold", "sobel") and src.ndim == 2:
+    if (
+        plan is None
+        and operation not in ("threshold", "sobel")
+        and src.ndim == 2
+        and "axes" not in kwargs
+    ):
         src, dst = src[None], out[None]
     # Errors can indicate a partial write. Never retry a native call.
     if plan is not None:
@@ -324,7 +368,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     if selection == "original":
         return NotImplemented
     if not (
-        kwargs.keys() <= {"mode", "origin", "output", "cval"}
+        kwargs.keys() <= {"mode", "origin", "output", "cval", "axes"}
         and _volume(a, dask, kwargs)
         and (size is None) != (footprint is None)
     ):
@@ -335,12 +379,25 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     # np.dtype("float64") compares equal to None.
     if dtype is None or dtype != a.dtype:
         return _unsupported(selection, operation)
+    axes = _selected_axes(a.ndim, kwargs.get("axes"))
+    if not axes or (
+        footprint is not None
+        and operation not in ("minimum", "maximum", "median", "erosion")
+        and axes != tuple(sorted(axes))
+    ):
+        return _unsupported(selection, operation)
+    rank = len(axes)
     origin = kwargs.get("origin", 0)
     boundary = kwargs.get("mode", "reflect")
     cval = kwargs.get("cval", 0)
     if "cval" in kwargs and not _rank_constant(a.dtype, cval):
         return _unsupported(selection, operation)
-    centered = type(size) is int and type(origin) is int and origin == 0
+    centered = (
+        kwargs.get("axes") is None
+        and type(size) is int
+        and type(origin) is int
+        and origin == 0
+    )
     if (
         centered
         and operation in ("maximum", "minimum")
@@ -372,21 +429,32 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
         if not (
             type(footprint) is np.ndarray
             and footprint.dtype == np.bool_
-            and footprint.ndim == a.ndim
+            and footprint.ndim == rank
         ):
             return _unsupported(selection, operation)
         shape = footprint.shape
     else:
-        shape = size = _axes(size, a.ndim)
-    origin = _axes(origin, a.ndim)
+        shape = size = _axes(size, rank)
+    origin = _axes(origin, rank)
+    # ndimage expands nonseparable footprints in array order. It only
+    # permutes origins when some axes are omitted. Median constructs a
+    # footprint even for a rectangular size. Dense extrema are separable.
+    if axes != tuple(sorted(axes)) and (
+        operation == "median" or (footprint is not None and not footprint.all())
+    ):
+        if rank < a.ndim and len(origin) == rank:
+            origin = tuple(value for _, value in sorted(zip(axes, origin)))
+        axes = tuple(sorted(axes))
     if not (
-        len(shape) == len(origin) == a.ndim
+        len(shape) == len(origin) == rank
         and all(isinstance(i, (int, np.integer)) for i in (*shape, *origin))
         and all(0 <= int(n) // 2 + int(o) < int(n) for n, o in zip(shape, origin))
     ):
         return _unsupported(selection, operation)
 
     plan = dict(size=size, footprint=footprint, origin=origin, mode=boundary, cval=cval)
+    if kwargs.get("axes") is not None:
+        plan["axes"] = axes
     return _dispatch(selection, operation, a, out=out, plan=plan)
 
 
@@ -460,15 +528,14 @@ def sobel(a, dask):
     return out
 
 
-def _gaussian_axes(ndim, axes):
+def _selected_axes(ndim, axes):
     if axes is None:
         return tuple(range(ndim))
     axes = tuple(axes) if type(axes) in (tuple, list) else (axes,)
     if not all(type(i) is int and -ndim <= i < ndim for i in axes):
         return None
     axes = tuple(i % ndim for i in axes)
-    # Pass order changes rounding when the destination is typed.
-    return axes if axes == tuple(sorted(set(axes))) else None
+    return axes if len(axes) == len(set(axes)) else None
 
 
 def gaussian(a, sigma, dask, kwargs):
@@ -478,13 +545,13 @@ def gaussian(a, sigma, dask, kwargs):
     if not (
         kwargs.keys()
         <= {"mode", "output", "order", "truncate", "radius", "cval", "axes"}
-        and _volume(a, dask, kwargs)
+        and _volume(a, dask, {})
         and a.dtype.kind != "b"
     ):
         return _unsupported(selection, "gaussian")
 
-    axes = _gaussian_axes(a.ndim, kwargs.get("axes"))
-    if axes is None:
+    axes = _selected_axes(a.ndim, kwargs.get("axes"))
+    if not axes:
         return _unsupported(selection, "gaussian")
     n = len(axes)
     sigmas = _axes(sigma, n)
@@ -493,9 +560,15 @@ def gaussian(a, sigma, dask, kwargs):
     radius = kwargs.get("radius")
     cval = kwargs.get("cval", 0)
     boundary = kwargs.get("mode", "reflect")
+    modes = _axes(boundary, n)
     if not (
-        len(orders) == len(sigmas) == n
-        and all(type(o) is int and o == 0 for o in orders)
+        len(orders) == len(sigmas) == len(modes) == n
+        and all(
+            type(m) is str and m in ("reflect", "nearest", "constant", "mirror", "wrap")
+            for m in modes
+        )
+        and all(type(o) is int and o in (0, 1) for o in orders)
+        and sum(orders) <= 1
         and all(type(s) in (int, float) and 0 <= s < 2**60 for s in sigmas)
         and type(truncate) in (int, float)
         and 0 <= truncate < 2**60
@@ -504,19 +577,24 @@ def gaussian(a, sigma, dask, kwargs):
     ):
         return _unsupported(selection, "gaussian")
     dtype = _output_dtype(a, kwargs.get("output"))
-    # Mixed line passes preserve precision but are slower than the
-    # original filter. Enable them only for explicit native execution.
     if dtype is None or (
         dtype != a.dtype
         and not (
-            selection == "require"
-            and a.dtype in (np.uint8, np.uint16)
+            a.dtype in (np.uint8, np.uint16)
             and dtype in (np.float32, np.float64)
             and any(s > 1e-15 for s in sigmas)
         )
     ):
         return _unsupported(selection, "gaussian")
-    if boundary == "constant":
+    ordered = axes == tuple(sorted(axes))
+    if any(orders) and not (
+        a.dtype.kind == "f"
+        and dtype == a.dtype
+        and ordered
+        and boundary in ("reflect", "nearest")
+    ):
+        return _unsupported(selection, "gaussian")
+    if "constant" in modes:
         # Rust saturates integer stores. SciPy may wrap an out-of-range constant.
         limits = np.iinfo(dtype) if dtype.kind in "iu" else np.finfo(dtype)
         if not limits.min <= cval <= limits.max:
@@ -529,6 +607,22 @@ def gaussian(a, sigma, dask, kwargs):
         len(radius) != n or not all(type(r) is int and 0 <= r < 2**63 for r in radius)
     ):
         return _unsupported(selection, "gaussian")
+
+    if any(orders) or not ordered or type(boundary) is not str:
+        # Preserve pass order and per-axis parameters at the true image rank.
+        return _dispatch(
+            selection,
+            "gaussian",
+            a,
+            tuple(s if s > 1e-15 else 0 for s in sigmas),
+            dtype=dtype,
+            out=kwargs.get("output"),
+            radius=radius,
+            axes=axes,
+            order=orders,
+            mode=boundary,
+            cval=cval,
+        )
 
     # Omit unselected axes, the synthetic Z of a 2D image and tiny sigmas.
     values = [0, 0, 0]

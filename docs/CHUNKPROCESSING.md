@@ -1,9 +1,8 @@
 # Experimental filter backend contract
 
-Target qim3d `5671d72` plus this integration on `chunkProcessingBackend`
-and ChunkProcessing `b4f0f3e` with its matching whole-array binding.
-The optional mixed Gaussian path also targets the subsequent spatial
-working tree. See the [tested builds](CHUNKPROCESSING_RESULTS.md).
+Target qim3d `8a41ebf` plus this integration on `chunkProcessingBackend`
+and ChunkProcessing `988ba24` with its matching whole-array binding.
+See the [tested builds](CHUNKPROCESSING_RESULTS.md).
 See the [binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
 and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
 inventory at an earlier pin.
@@ -15,7 +14,8 @@ identify the scalar bindings. Earlier benchmarks refer to older releases.
 
 Keep [the existing entry points](../qim3d/filters/_common_filter_methods.py).
 Threshold, neighborhood filters, Gaussian, Sobel, the background filter
-and all six `qim3d.morphology` operations participate. Structure tensor
+and all six `qim3d.morphology` operations participate. The same selection
+controls segmentation primitives and spatial resampling. Structure tensor
 is an explicit experiment in require mode only. Classes and
 pipelines share the same computational paths. Read
 `QIM3D_BACKEND` at call time. No public backend argument, package dependency,
@@ -46,6 +46,80 @@ Import SciPy only on the reference path and for the optional, cached
 imports inside the calls that use them. A fresh process must be able to
 import filters and morphology and execute compatible calls with SciPy
 blocked. Other qim3d modules and fallback paths still need SciPy.
+
+## Whole-volume segmentation and sampling
+
+Target the matched spatial release `988ba24`. Apply the selection table
+above to the following private calls in `qim3d._spatial`. Keep public
+signatures and defaults unchanged. Borrow nonempty native aligned dense
+C-order NumPy arrays for one synchronous call, including read-only input.
+Keep the final result in qim3d. Allow Boolean, 8/16/32-bit signed and
+unsigned integers and Float32/64. Leave other layouts and types to the
+reference path. No new streaming or overlap protocol.
+
+* `label(src, connectivity=...)` replaces ndimage.label for 3D watershed
+  markers (default 1) and connected_components (explicit 1/2/3). Map
+  directly to 6/18/26 neighbors. Require exact compact nonzero labels in
+  scan order and count, including NaN foreground. Call
+  `label_into(lib, src, connectivity, labels, parents)` with Int32 below
+  2³¹ − 2 elements and Intp otherwise. Allocate label_workspace_len
+  unsigned parent entries of matching width (ceil(N/2)+1).
+* `boxes(labels, index)` uses `boxes_into(lib, labels, n, starts, stops,
+  present)` on 3D Int32/Intp labels. Recompute the maximum for all boxes
+  because labels are mutable. Allocate two (n, 3) Intp tables and n
+  Boolean flags. Return exclusive-stop slices, None for gaps or a
+  singleton list for one present index. Preserve empty lists and index
+  validation. Avoid full-image conversions for one component.
+* `distance_transform_edt(mask)` calls `edt_into(lib, mask, distances)`
+  for exact Float64 unit distances on a 3D grid with three longest-axis
+  lines of work. All foreground uses the virtual site (−1, 0, 0).
+  Keep peak selection, flooding, validation and counting in qim3d/skimage.
+* `zoom(input, zoom, order, ...)` rounds each scaled length to nearest
+  even and calls `zoom_plan(lib, shape, output_shape, dtype, order, mode,
+  0, grid_mode)`. Use endpoint/constant sampling or grid-constant for
+  existing OME-Zarr blocks. Do not compute lazy arrays or change scheduling.
+  Stretch uses explicit target dimensions and nearest exterior if the
+  endpoint arithmetic agrees. Rotate generated blobs with
+  `rotate_plan(lib, shape, dtype, angle, axes, order=1)` and expansion.
+  Use `affine_plan` for exactly representable shears. Apply each plan
+  once into an empty same-type destination, without coordinate fields.
+* `map_coordinates(input, coordinates, order, mode)` uses
+  `sample_into(lib, input, coordinates, order, mode, 0, out)` for arbitrary
+  warps and slices. Borrow finite Float64 coordinates with one field
+  per axis. Preserve existing formulas and axis order. Sampling requires
+  finite 2D/3D scalar data, positive sizes, order 0 or 1 (Boolean only
+  order 0). Keep spline prefiltering, invalid inputs and strided channel
+  views on SciPy. Compare complete integer results exactly, floating
+  samples with absolute and relative tolerances 2e−6 / 2e−12 for
+  Float32 / Float64. Test exterior samples and half ties explicitly.
+
+For shear, require exact binary steps for affine execution. Otherwise
+use `sample_into` with the original linspace additions. For stretch,
+generate explicit coordinates if the last zoom coordinate differs from
+linspace. For integer linear interpolation, shift distant exterior
+coordinates by whole pixels into the adjacent exterior interval to
+retain repeated-tap weights. Use bounded blocks only on qim3d-owned
+fields. A borrowed field needing correction stays on the reference path.
+See the [counterexample](CHUNKPROCESSING_REQUIREMENTS.md).
+The three coordinate fields cost 24 bytes per output voxel. A rectangular
+slice only builds the selected plane. OME-Zarr supplies dtype and empty
+metadata to Dask to prevent synthetic native calls during graph creation.
+
+### Spatial release filter additions
+
+Allow selected axes on grey_plan and median_plan. Preserve the
+SciPy 1.18.1 expansion rules. Separable extrema interpret sizes in
+selected order. Median and sparse footprints keep array order. Their
+origins follow selected order only when axes are omitted. Keep incompatible morphology
+footprints and duplicate axes on SciPy. For Gaussian, pass selected
+axes in requested order, scalar or per-axis modes, sigma, radius and
+optional order directly to gaussian_into. One first partial requires
+matching Float32/64, increasing axes and reflect or nearest. Use the
+sampled derivative for this public contract. Test one output only and
+normalized-image agreement within 2e−5 / 1e−10 absolute and relative.
+Automatic UInt8/16 to Float32/64 smoothing is enabled on this release. One line of work suffices for ordered passes,
+with the existing plane bound for scalar-mode partials. Test destination
+identity, strict dispatch, failures without retry and legacy fallback.
 
 ## Operation contracts
 
@@ -121,14 +195,13 @@ specified scratch. Check unsupported options before allocation.
   `Gaussian` use `gaussian_zyx_into(lib, src, sigma, out, radius=radius, mode=mode, cval=cval)`
   (the explicit-handle implementation of `gaussian_into`) for integer
   and supported floating images. Accept scalars or one Python number per
-  input axis in array order, order zero, finite
+  selected axis, finite
   nonnegative sigma and optional explicit integer radii. For custom
   truncation compute floor(truncate × sigma + 0.5) on active axes.
-  Explicit radius takes precedence. Selected axes must retain the
-  original pass order. Set unselected sigmas to zero.
+  Explicit radius takes precedence. Preserve the requested pass order. Set unselected sigmas to zero.
   Skip axes at sigma ≤ 1e-15, preserve fresh output for identity and
-  store the original dtype after each active Z, Y, X pass. Default
-  radius is floor(4 × sigma + 0.5). Use ZYX passes with
+  store the output dtype after each active pass. Default
+  radius is floor(4 × sigma + 0.5). By default use ZYX passes with
   Float64 fused multiply-add at every radius. Check native fixtures
   exactly, preferring their `fused` values. For comparisons with SciPy
   allow one intensity level per active filtering pass, zero relative
@@ -136,11 +209,11 @@ specified scratch. Check unsupported options before allocation.
   error, but truncation can introduce another one-level difference.
   This is a test budget for integer Gaussian only. Preserve exact
   identities, boundaries, masks and rank statistics. A downstream
-  threshold can change a decision near its cutoff. Scratch is at most two
-  XY planes plus taps. The numerical evidence is specific to the
+  threshold can change a decision near its cutoff. Same-type ZYX smoothing uses at most two
+  XY planes plus taps. Ordered line passes use one longest-axis line. The numerical evidence is specific to the
   [tested build](CHUNKPROCESSING_RESULTS.md).
 
-Spatial calls require nonempty 2D or 3D inputs (3D for morphology and
+Spatial filters require nonempty 2D or 3D inputs (3D for morphology and
 background estimation), Dask off and half-sample reflection by default.
 Neighborhoods, grayscale morphology and Gaussian support reflect, nearest,
 mirror, wrap and constant. Use finite representable constants, integral
@@ -197,14 +270,14 @@ Boolean strings) on the reference path. Keep dtype-changing requests on
 the reference backend unless the kernel specifies the exact pair and
 intermediate stores. Never cast either image just to qualify for dispatch.
 
-With matching line kernels and adapter in require mode, dispatch UInt8
+With matching line kernels and adapter, dispatch UInt8
 and UInt16 sources with a Float32 or Float64 destination to
 `gaussian_into` for at least one active smoothing axis. Use the same
 axes, modes, radii and truncation rules as same-type smoothing. Validate
 constant padding in destination precision. Preserve fractional values
 through each typed pass, using one scratch line of max(shape) output
-elements. Keep these pairs on the original path in auto because the
-measured native line passes took more than twice as long. Test unit
+elements. Use automatic dispatch on the optimized spatial release. Keep older
+line kernels opt-in because of their measured cost. Test unit
 impulses, random values, reordered memory exclusions,
 explicit output identity and zero-sigma fallback. Compare to SciPy with
 absolute and relative tolerances 1e-6 for Float32 and 1e-10 for Float64.
@@ -221,8 +294,8 @@ handling and no directional buffers.
 
 ### Gaussian derivatives and structure tensors
 
-Keep `filters.gaussian(order=...)` on its reference path for active
-derivatives. A scalar order applies on each axis. A single requested
+Use the single-partial binding described above for compatible
+`filters.gaussian(order=...)` requests. Other derivatives still use SciPy. A scalar order applies on each axis. A single requested
 partial requires one destination. Allocating three components to discard
 two violates the memory contract. Use the private whole-gradient route
 for all three components, and the fused native plan for tensors.
@@ -306,7 +379,7 @@ shell. Use `python -B` or the environment variable below to prevent bytecode
 writes to the external checkout.
 
 ```sh
-python -m pytest -q tests/filters tests/morphology tests/operations/test_operations.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
+python -m pytest -q tests/filters tests/morphology tests/operations tests/segmentation/test_segmentation.py tests/generate tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
 cp_root="$(cd ../ChunkProcessing && pwd)"
 out="$(mktemp -d)"
 cargo build --manifest-path "$cp_root/Cargo.toml" --locked --release \
@@ -319,8 +392,8 @@ esac
 export CHUNKPROCESSING_LIB="$out/rust/release/$asset"
 export PYTHONPATH="$cp_root${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
-QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters tests/morphology tests/operations/test_operations.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
-QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test_chunkprocessing_native.py tests/filters/test_filters.py tests/morphology tests/operations/test_operations.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
+QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters tests/morphology tests/operations tests/segmentation/test_segmentation.py tests/generate tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
+QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test_chunkprocessing_native.py tests/filters/test_filters.py tests/morphology tests/operations/test_operations.py tests/operations/test_chunkprocessing_spatial.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
 python -m scripts.benchmark_chunkprocessing > "$out/measurements.jsonl"
 ```
 
@@ -337,6 +410,10 @@ export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 git show 6bebbc4:qim3d/filters/_common_filter_methods.py > "$out/original.py"
 git show 6bebbc4:qim3d/morphology/_common_morphologies.py > "$out/morph.py"
 git show 6bebbc4:qim3d/processing/_structure_tensor.py > "$out/tensor.py"
+for name in operations/_volume_operations segmentation/_connected_components segmentation/_common_segmentation_methods utils/_misc filters/_common_filter_methods; do
+    git show "6bebbc4:qim3d/$name.py" > "$out/${name#*/}.py"
+done
+python -B -m scripts.benchmark_spatial "$out"
 python -B -m scripts.benchmark_array_filters "$out/original.py" "$out/morph.py" --original-tensor "$out/tensor.py" > "$out/array-filters.csv"
 python -B -m scripts.benchmark_maximum_calls --filters "$out/original.py" > "$out/filters.csv"
 for run in 1 2 3; do
@@ -378,10 +455,10 @@ separately. This experiment reads the shared fixtures in place.
 | Threshold and histograms | Prefer NumPy for standalone masks. Evaluate merged block counts for integer histograms with exact bins and ties. Preserve subsampling, constant-image exceptions and scikit-image estimators. For [0,0,0,10,10,10] qim3d Otsu returns 0, the StackProcessing midpoint is 5. Intensity statistics select positive values after masking. |
 | Median | Use the general plan for even sizes, footprints and singleton constant padding. Keep the reflected odd-cube fast path. |
 | Morphology | Use full grayscale plans with flat footprints. StackProcessing's separate directional binary approximation has different support. Keep the 3D public contract. |
-| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Keep single-output Gaussian derivatives on the reference path. Derivative order, sign, smoothing factors and selected axes still matter. |
+| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Use the single-output kernel for one eligible first partial. Derivative order, sign, smoothing factors and selected axes still matter. |
 | Structure tensors, vectors and RGB | Preserve optional seeded noise, ascending eigenvalues, eigenvector choice and component-first (3,Z,Y,X) or (3,3,Z,Y,X) results. RGB overlay uses trailing channels. Never infer channels from extent three. Accept packed strides or separately retained component planes independently when designing future calls. No compulsory .NET packing. |
-| Components and distances | Defer until seam equivalences across requested connectivity and deterministic public label IDs, counts, boxes and Python objects are tested. Watershed depends on full unsigned Euclidean distance to background. A bounded signed distance band changes that problem. |
-| Resampling and interpolation | Investigate nearest and linear mapped blocks first. Match coordinate endpoints, extension and axis order in map_coordinates. Higher orders may require a global spline prefilter. Budget inverse-mapped source coverage before promising bounded streaming. |
+| Components and distances | Use whole-volume labels, boxes and unsigned EDT. Keep peak selection and watershed flooding in scikit-image. |
+| Resampling and interpolation | Use nearest and linear plans or coordinate fields. Retain SciPy for higher orders, strided channels and unsupported layouts. |
 
 The background for the cross-client examples is in ChunkProcessing
 spec/README.md and docs/INVENTORY.md. Keep metadata, warnings, saved

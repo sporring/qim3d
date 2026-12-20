@@ -1,6 +1,19 @@
 # Can ChunkProcessing handle qim3d's image processing?
 
-**Update for the 20 December 2026 release build at `b4f0f3e`.** The
+**Spatial release `988ba24` · 20 December 2026.** The 18 ndimage
+functions in the original direct-use inventory now each have an
+eligible replacement. qim3d maps connectivity directly and calls
+ChunkProcessing for labels, boxes, EDT, sampling, smoothing and local
+filters. New coverage includes a single floating Gaussian partial and
+selected axes. See the [contract](CHUNKPROCESSING.md) and
+[results](CHUNKPROCESSING_RESULTS.md). This measures operation coverage.
+It does not establish parity for every argument or layout. Direct
+SciPy imports are now local to reference routes and the optional Sobel
+probe. Keep the dependency until the remaining public options have
+replacements or a documented optional fallback. Transitive uses of
+SciPy are outside this assessment.
+
+**Earlier build at `b4f0f3e`.** The
 [current integration](CHUNKPROCESSING.md) includes the new array filters.
 Eligible calls to threshold, min, max, median, Gaussian, Sobel, background
 estimation and all six flat grayscale operations run with SciPy blocked.
