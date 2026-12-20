@@ -60,7 +60,7 @@ def test_native_failure_is_final(volume, monkeypatch):
     monkeypatch.setattr(
         _chunkprocessing,
         "_load",
-        lambda path: (SimpleNamespace(maximum=fail), object()),
+        lambda path: (SimpleNamespace(maximum=fail, maximum_u16_into=fail), object()),
     )
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     out = np.zeros_like(volume)
@@ -184,3 +184,17 @@ def test_maximum_dtype_metadata(volume, monkeypatch):
     result = filters.maximum(tagged, 3)
     assert result.dtype.metadata == expected.dtype.metadata
     np.testing.assert_array_equal(result, expected, strict=True)
+
+
+def test_plane_only_adapter_declined(monkeypatch, volume):
+    from qim3d.filters import _chunkprocessing
+
+    legacy = SimpleNamespace(maximum=lambda *args, **kwargs: pytest.fail("plane loop"))
+    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    np.testing.assert_array_equal(
+        filters.maximum(volume, 3), ndimage.maximum_filter(volume, 3)
+    )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError):
+        filters.maximum(volume, 3)

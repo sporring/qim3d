@@ -73,30 +73,25 @@ def test_offset_input_and_vector_tails(native, width):
 @pytest.mark.parametrize(
     "shape", [(1, 1, 1), (1, 5, 7), (3, 1, 5), (7, 5, 1), (7, 9, 13)]
 )
-def test_maximum_borrows_planes(native, shape, monkeypatch):
+def test_maximum_borrows_volume(native, shape):
     _, lib = native
     a = np.random.default_rng(42).integers(65536, size=shape, dtype=np.uint16)
     before = a.copy()
     a.flags.writeable = False
     guard = np.full(a.size + 2, 47, dtype=a.dtype)
     out = guard[1:-1].reshape(shape)
-    original = lib.cp_v1_maximum_u16
-    seen = []
-
-    def spy(d, h, w, z, planes, count, dst, length):
-        assert (d, h, w) == shape and length == h * w
-        assert dst == out[z].ctypes.data
-        seen.append(z)
-        indices = list(range(max(0, z - 1), min(d, z + 2)))
-        assert [planes[i].z for i in range(count)] == indices
-        assert [planes[i].data for i in range(count)] == [
-            a[i].ctypes.data for i in indices
-        ]
-        return original(d, h, w, z, planes, count, dst, length)
-
-    monkeypatch.setattr(lib, "cp_v1_maximum_u16", spy)
-    assert filters.maximum(a, 3, mode="reflect", origin=0, output=out) is out
-    assert seen == list(range(shape[0]))
+    with (
+        patch.object(
+            lib, "cp_v1_maximum_volume_u16", wraps=lib.cp_v1_maximum_volume_u16
+        ) as batch,
+        patch.object(
+            lib, "cp_v1_maximum_u16", side_effect=AssertionError("per-plane call")
+        ),
+    ):
+        assert filters.maximum(a, 3, mode="reflect", origin=0, output=out) is out
+        batch.assert_called_once_with(
+            *shape, a.ctypes.data, a.size, out.ctypes.data, out.size
+        )
     assert guard[0] == guard[-1] == 47
     np.testing.assert_array_equal(out, ndimage.maximum_filter(before, 3), strict=True)
     np.testing.assert_array_equal(a, before)
@@ -133,18 +128,24 @@ def test_auto_pipeline(native, monkeypatch):
     )
     with (
         patch.object(lib, "cp_v1_threshold", wraps=lib.cp_v1_threshold) as threshold,
-        patch.object(lib, "cp_v1_maximum_u16", wraps=lib.cp_v1_maximum_u16) as maximum,
+        patch.object(
+            lib, "cp_v1_maximum_volume_u16", wraps=lib.cp_v1_maximum_volume_u16
+        ) as maximum,
     ):
         for i in range(2):
             a = np.arange(105, dtype=np.uint16).reshape(3, 5, 7) + i
             result = pipeline(a)
             intermediate, saved = pipeline.saved_outputs
             assert result is saved
-            assert threshold.call_args.args[0] == intermediate.ctypes.data
+            assert (
+                maximum.call_args.args[5]
+                == threshold.call_args.args[0]
+                == intermediate.ctypes.data
+            )
             expected = ndimage.maximum_filter(a, 3)
             np.testing.assert_array_equal(intermediate, expected, strict=True)
             np.testing.assert_array_equal(result, expected > 42, strict=True)
-        assert threshold.call_count == 2 and maximum.call_count == 6
+        assert threshold.call_count == maximum.call_count == 2
 
 
 def test_no_extra_pixel_buffer(native):
@@ -190,13 +191,52 @@ def test_adapter_decline_and_abi_error(native, monkeypatch, caplog):
             filters.maximum(a, 3)
 
     out = np.zeros_like(a)
-    original = lib.cp_v1_maximum_u16
 
-    def fail_second_plane(*args):
-        return 3 if args[3] == 1 else original(*args)
+    def fail_after_one_plane(d, h, w, src, count, dst, length):
+        assert dst == out.ctypes.data
+        # Simulate a failed batch after writing the first plane with its real halo.
+        native[0].maximum_u16_slabs_into(lib, a.shape, [(0, a[:2])], 0, out[:1])
+        return 3
 
-    monkeypatch.setattr(lib, "cp_v1_maximum_u16", fail_second_plane)
+    monkeypatch.setattr(lib, "cp_v1_maximum_volume_u16", fail_after_one_plane)
     with pytest.raises(RuntimeError, match="Native execution failed"):
         filters.maximum(a, 3, output=out)
     np.testing.assert_array_equal(out[0], ndimage.maximum_filter(a, 3)[0])
     assert not out[1:].any()
+
+
+def test_batched_slab_halos(native, monkeypatch):
+    adapter, lib = native
+    a = np.arange(11 * 3 * 5, dtype=np.uint16).reshape(11, 3, 5)
+    a[4, 1, 2] = 65535
+    slabs = [(lo, a[lo:hi].copy()) for lo, hi in [(0, 3), (3, 4), (4, 9), (9, 11)]]
+    for _, slab in slabs:
+        slab.flags.writeable = False
+    out = np.zeros_like(a)
+    original = lib.cp_v1_maximum_slabs_u16
+    seen = []
+
+    def spy(d, h, w, z, table, count, dst, length):
+        assert (d, h, w) == a.shape
+        assert dst == out[z].ctypes.data
+        assert length == out[z : z + 4].size
+        assert [(table[i].z, table[i].data, table[i].length) for i in range(count)] == [
+            (start, src.ctypes.data, src.size) for start, src in group
+        ]
+        seen.append(z)
+        return original(d, h, w, z, table, count, dst, length)
+
+    with monkeypatch.context() as m:
+        m.setattr(lib, "cp_v1_maximum_slabs_u16", spy)
+        for z in range(0, len(a), 4):
+            group = [(i, s) for i, s in slabs if i < z + 5 and i + len(s) > z - 1]
+            dest = out[z : z + 4]
+            assert adapter.maximum_u16_slabs_into(lib, a.shape, group, z, dest) is dest
+    assert seen == [0, 4, 8]
+    np.testing.assert_array_equal(out, ndimage.maximum_filter(a, 3), strict=True)
+    for start, src in slabs:
+        np.testing.assert_array_equal(src, a[start : start + len(src)])
+    out.fill(42)
+    with pytest.raises(ValueError):
+        adapter.maximum_u16_slabs_into(lib, a.shape, slabs[2:], 4, out[4:8])
+    assert np.all(out == 42)

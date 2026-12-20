@@ -1,19 +1,12 @@
 # Experimental filter backend contract
 
-Rechecked on 19 December 2026 with
-qim3d 1.7.0 `8a6a44dbf3a7f7505dae52de5ab2f3d3bf3d1de7` on
-`chunkProcessingBackend`, ChunkProcessing `d34fbddef131b262ee31252154c87be8b42028eb`
-on `main` and StackProcessing `597b5a66010c9bdd5abf0784d4d67d7f027ea151` on
-`chunkProcessingBackend`. At build time the only local edit in
-ChunkProcessing was to README.md.
-Use the adapter and binary from the same pin.
-
-The Python adapter, C header and FFI crate are unchanged since `639aeeb`.
-The new Rust loops choose the threshold comparison once per slice and
-reduce maximum across neighboring rows before filtering X in the destination.
-Exercise naturally aligned offset inputs, strict equality, extreme levels
-and widths around vector boundaries through the public filters. Require
-canonical mask bytes, exact SciPy maxima and unchanged input guards.
+Rechecked on 20 December 2026 using qim3d 1.7.0 at
+`5eea56b17fb852b696d84f0b35d14d87022f40a1` plus this change on
+`chunkProcessingBackend`, ChunkProcessing
+`75ed4717f80c6376bf021c97978085094ee02da0` on `main` and StackProcessing
+`597b5a66010c9bdd5abf0784d4d67d7f027ea151` on `chunkProcessingBackend`.
+Use the Python adapter and library from the same pin. ABI v1 alone
+does not identify the batched bindings.
 
 ## Selection and failure policy
 
@@ -32,8 +25,8 @@ before handing off storage and provide a strict comparison mode.
 An unknown mode raises ValueError. Existing size/footprint validation comes
 first. Keep debug logging for native hits and auto fallback reasons. Load
 `bindings.python._native` from the developer's Python path only on demand,
-calling `load(CHUNKPROCESSING_LIB)` once per configured path. An absent
-maximum symbol means unsupported. Adapter `NotImplemented` is a preflight
+calling `load(CHUNKPROCESSING_LIB)` once per configured path. A plane-only
+adapter or library is unsupported for maximum. Adapter `NotImplemented` is a preflight
 decline only. Propagate allocation, validation and execution exceptions,
 including native status errors. A failed operation may have written part of
 a supplied output. Discard it. Never retry. Verify actual ABI entry in tests
@@ -86,10 +79,27 @@ explicit aliasing handled by the original implementation.
 
 Exact centered 3×3×3 maximum over ZYX. Half-sample reflection repeats the
 edge at radius one so clipping gives the same maximum, including length-one
-axes. Internal planes read real neighbors. The adapter issues Z calls to
-`cp_v1_maximum_u16`, using at most three descriptors of borrowed XY planes,
-writing each output plane directly. Extra pixel storage is 2N bytes or zero
-with a supplied destination. No assembled halo or image-sized scratch.
+axes. Internal planes read real neighbors. Keep the existing adapter
+call. Its `maximum_u16_into(lib, src, out)` must issue exactly one
+`cp_v1_maximum_volume_u16(Z, Y, X, src_address, N, dst_address, N)`.
+Require the actual input and final output addresses, element counts and
+no calls to the old plane kernel. Rust validates the complete spans
+before writing. Extra pixel storage is 2N bytes for a fresh result and
+zero for a supplied destination. No assembled halo or image-sized scratch.
+
+For independent owners the binding also exposes
+`maximum_u16_slabs_into(lib, shape_zyx, slabs, z_start, out)`. Verify one
+call for each nonempty output group including the short tail, borrowed
+addresses for adjacent (Z origin, 3D slab) pairs of unequal depth,
+clipped physical edges, and rejection of missing internal coverage before
+mutation. Keep scheduling outside this adapter. No change to public Dask
+execution or new public stream API.
+
+Test the function, class and repeated pipeline, disjoint destination
+guards, plane-only fallback and strict rejection, and status failure after
+a partial write. Measure warm Python dispatch with a preallocated output
+and a same-signature native no-op. Time the real computation separately
+and verify entire outputs before accepting timings.
 
 ### Gaussian and convolution investigation
 
@@ -168,6 +178,21 @@ export PYTHONDONTWRITEBYTECODE=1
 QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters
 QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test_chunkprocessing_native.py
 python -m scripts.benchmark_chunkprocessing > "$out/measurements.jsonl"
+```
+
+For the [maximum call benchmark](../scripts/benchmark_maximum_calls.py),
+also use a C compiler (`cc`) on macOS or Linux. The driver compiles
+temporary no-op functions against the pinned upstream header and imports
+the reference plane loop from ChunkProcessing's benchmarks. Run from
+this checkout after the exports above.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+git show 6bebbc4:qim3d/filters/_common_filter_methods.py > "$out/original.py"
+for run in 1 2 3; do
+    python -B -m scripts.benchmark_maximum_calls "$out/original.py" > "$out/maximum-$run.csv"
+done
 ```
 
 With those exports, `QIM3D_BACKEND=auto python script.py` tries both

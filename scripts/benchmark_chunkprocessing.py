@@ -14,7 +14,7 @@ SHAPES = [(32, 64, 64), (64, 96, 128), (31, 65, 97), (128, 256, 256), (256, 512,
 SEED = 20261219
 SYMBOLS = {
     "threshold": "cp_v1_threshold",
-    "maximum": "cp_v1_maximum_u16",
+    "maximum": "cp_v1_maximum_volume_u16",
     "correlate": "cp_v1_convolve",
 }
 
@@ -113,7 +113,7 @@ def measure(operation, backend, reuse, shape):
         with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
             result = call()
             calls = spy.call_count
-            if calls != (1 if operation == "threshold" else depth):
+            if calls != (depth if operation == "correlate" else 1):
                 raise RuntimeError(f"Unexpected native call count {calls}")
     if operation == "correlate":
         reference = ndimage.correlate(a, weights, mode="constant", output=np.float64)
@@ -129,17 +129,6 @@ def measure(operation, backend, reuse, shape):
         )
         np.testing.assert_array_equal(result, expected, strict=True)
         error = 0
-    descriptors = None
-    if backend == "adapter" and operation == "maximum" and reuse:
-        # Diagnostic only. Includes validation, descriptor writes and a
-        # Python no-op in place of each ctypes call. No kernel work.
-        samples = []
-        with patch.object(lib, symbol, lambda *args: 0):
-            for _ in range(25):
-                start = perf_counter_ns()
-                call()
-                samples.append(elapsed(start))
-        descriptors = median(samples)
     steady = median(times[3:])
     return dict(
         operation=operation,
@@ -156,7 +145,6 @@ def measure(operation, backend, reuse, shape):
         traced_bytes=traced,
         calls=calls,
         max_error=error,
-        descriptors_ms=descriptors,
     )
 
 
@@ -173,7 +161,7 @@ def cases():
         if shape == (64, 96, 128):
             for backend in ("direct", "adapter"):
                 yield "correlate", backend, True, shape
-    # Same voxel count as the first shape but 16 times as many ABI calls.
+    # Same voxel count as the first shape but 16 times as many planes.
     for backend in ("direct", "original", "require", "adapter"):
         yield "maximum", backend, True, (512, 16, 16)
     # Check the marginal threshold result with alternating launch order.

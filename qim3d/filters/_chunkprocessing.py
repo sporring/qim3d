@@ -43,9 +43,13 @@ def _dispatch(mode, operation, supported, *args, **kwargs):
             _logger.debug("%s fallback: ChunkProcessing unavailable", operation)
             return NotImplemented
 
-        # Only the adapter's preflight sentinel permits fallback. A native
-        # exception can mean a partially written destination and must escape.
-        result = getattr(adapter, operation)(lib, *args, **kwargs)
+        # Older ABI v1 adapters expose maximum() but run a Python plane loop.
+        # The batched wrapper checks the library symbol before allocating.
+        if operation == "maximum" and not hasattr(adapter, "maximum_u16_into"):
+            result = NotImplemented
+        else:
+            # A native exception can mean a partial write and must escape.
+            result = getattr(adapter, operation)(lib, *args, **kwargs)
         if result is not NotImplemented:
             _logger.debug("%s executed by ChunkProcessing", operation)
             return result

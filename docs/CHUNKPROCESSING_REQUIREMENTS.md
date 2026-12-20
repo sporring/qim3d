@@ -1,10 +1,11 @@
 # Requests for the ChunkProcessing development thread
 
-The qim3d experiment uses ChunkProcessing `d34fbdd`, ABI v1. The existing
+The qim3d experiment uses ChunkProcessing `75ed471`, ABI v1. The existing
 Python probe suffices for strict UInt16 threshold and centered 3D UInt16
-maximum. The signatures below are proposed Python interfaces for the
-independent library. Keep the existing .NET entry points, window model,
-pool ownership and scheduling intact. See [measurements](CHUNKPROCESSING_RESULTS.md).
+maximum. The batched maximum interfaces below are implemented. The
+remaining sections propose follow-up work for the independent library.
+Keep the existing .NET entry points, window model, pool ownership and
+scheduling intact. See [measurements](CHUNKPROCESSING_RESULTS.md).
 
 ## Shared constraints for all requests
 
@@ -23,30 +24,20 @@ pool ownership and scheduling intact. See [measurements](CHUNKPROCESSING_RESULTS
   Test destination guards, invalid calls with no writes, unchanged sources,
   pointer identity and the peak and count of allocations independently.
 
-## P0 · Batch maximum over dense volumes and borrowed slabs
+## Implemented · Dense maximum and borrowed slabs
 
-`maximum_u16_into(src, out)` takes nonempty 3D UInt16 arrays of equal shape.
-Use a single Rust call with `Window::whole` and `maximum_into` on all axes.
-Provide the stream form
-`maximum_u16_slabs_into(shape_zyx, slabs, z_start, out)`. Each slab is
-`(global_z, array_zyx)` with full XY and positive depth. Allow separate
-owners, uneven depths and a singleton list. Emit exactly
-`[z_start, z_start + out.shape[0])` at full XY. Reuse `Window::slabs` and a
-positioned `ImageViewMut`. Support extra available coverage. Check that the
-ordered slabs abut and cover the required one-plane halo on both sides
-clipped only at physical edges.
+The private wrapper now calls `maximum_u16_into(lib, src, out)` once per
+volume. Both buffers are nonempty equal-shape 3D UInt16. Require exact
+centered size-three maxima with half-sample reflection and no pixel scratch.
+The plane ABI remains available for streaming callers.
 
-Centered size three, origin zero, half-sample reflection. Match
-`scipy.ndimage.maximum_filter(src, 3)` exactly. No pixel scratch, constant
-dense metadata, O(number of local owners) slab descriptors. Preserve the
-plane ABI for .NET. Reuse its active-length and status rules if extending C.
-
-**Acceptance.** Compare one call with the current Z calls on the five main
-shapes and the 512×16×16 case, each with a preallocated output. Record time, native
-call count, copied bytes and RSS. Run maximum.json, singleton XYZ, gaps,
-reordered slabs, short final blocks and impulses on each side of every
-split. Check pointer reuse while sliding by one plane. At fixed block depth
-and concurrency, retained live bytes must plateau as stream depth grows.
+`maximum_u16_slabs_into(lib, shape_zyx, slabs, z_start, out)` accepts
+ordered, abutting (global Z, full XY slab) pairs with independent owners.
+Only physical edges clip the radius-one halo. Emit exactly the requested
+output depth. Metadata scales with local owner count. Keep checking
+uneven splits, missing coverage, direct addresses, destination guards
+and bounded retained owners. The [qim3d measurements](CHUNKPROCESSING_RESULTS.md)
+cover the dense route. Dask still needs its own scheduling and grid work.
 
 ## P0 · A separately installable Python binding
 
