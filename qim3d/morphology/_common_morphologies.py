@@ -126,7 +126,7 @@ def dilate(
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
-        **kwargs (Any): Additional keyword arguments passed to the underlying method.
+        **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
 
     Returns:
         dilated_vol (np.ndarray):
@@ -176,7 +176,7 @@ def erode(
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
-        **kwargs (Any): Additional keyword arguments passed to the underlying method.
+        **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
 
     Returns:
         eroded_vol (np.ndarray):
@@ -225,7 +225,7 @@ def opening(
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
-        **kwargs (Any): Additional keyword arguments passed to the underlying method.
+        **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
 
     Returns:
         opened_vol (np.ndarray):
@@ -283,7 +283,7 @@ def closing(
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
-        **kwargs (Any): Additional keyword arguments passed to the underlying method.
+        **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
 
     Returns:
         closed_vol (np.ndarray):
@@ -334,7 +334,7 @@ def black_tophat(
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
-        **kwargs (Any): Additional keyword arguments passed to the underlying method.
+        **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
 
     Returns:
         bothat_vol (np.ndarray):
@@ -383,7 +383,7 @@ def white_tophat(
         volume (np.ndarray): The input 3D volume.
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
-        **kwargs (Any): Additional keyword arguments passed to the underlying method.
+        **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
 
     Returns:
         tophat_vol (np.ndarray):

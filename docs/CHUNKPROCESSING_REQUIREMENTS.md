@@ -2,8 +2,8 @@
 
 **For the ChunkProcessing development thread · 20 December 2026**
 
-Tested qim3d `8a41ebf` plus this integration with ChunkProcessing
-`988ba24`. See [results](CHUNKPROCESSING_RESULTS.md).
+Tested qim3d `55068cb` plus this integration with ChunkProcessing
+`68b8f10`. See [results](CHUNKPROCESSING_RESULTS.md).
 Keep StackProcessing's storage, scheduling, numerical conventions and
 existing .NET calls intact. Implement the native work in ChunkProcessing.
 qim3d will own dispatch, validation, defaults, classes, metadata, saved
@@ -17,8 +17,11 @@ tensor plans are available for [explicit experiments](CHUNKPROCESSING.md#gaussia
 in qim3d. The spatial release adds selected filter axes, ordered and
 mixed Gaussian smoothing, one Gaussian partial, labeling, boxes, exact
 EDT, nearest and linear sampling, affine and rotation plans. All have
-qim3d adapters. The next requests concern exterior weights, coordinate
-generation, spline interpolation and remaining filter options. Standalone dtype conversion belongs to qim3d.
+qim3d adapters. The matched extension also delivers corrected exterior
+weights, direct shear, floating splines, higher and mixed floating
+Gaussian derivatives, non-flat morphology, a bounds scan and complete
+library matching. The scan was slower here, so qim3d keeps its existing
+eligibility checks. The remaining requests below focus on compatibility. Standalone dtype conversion belongs to qim3d.
 The goal is to replace image-processing calls made directly by qim3d.
 Other packages can continue to use SciPy.
 
@@ -33,10 +36,10 @@ Threshold replaces a NumPy comparison.
 
 | Area | Functions / calls | Outstanding work for full-volume Python calls |
 |---|---:|---|
-| Gaussian, maximum, minimum, median | 4 / 4 | Higher and mixed derivative orders, rank-filter mode tuples, exceptional floats and remaining dtype pairs. |
+| Gaussian, maximum, minimum, median | 4 / 4 | Integer Gaussian derivatives, orders above five, separable extrema mode tuples, exceptional floats and remaining dtype pairs. |
 | Sobel | 1 / 3 | Verify directional overflow on each target. Both native variants are integrated. |
-| Grayscale morphology | 6 / 6 | Non-flat structures and axis subsets remain on SciPy. |
-| Geometry | 3 / 13 | Orders 0 and 1 integrated. See exterior weights below. Remaining orders 2–5 need spline coefficients and boundary rules. |
+| Grayscale morphology | 6 / 6 | Non-flat Boolean, UInt32 and potentially overflowing integer votes remain on SciPy. Keep the public 3D kernel restriction in qim3d. |
+| Geometry | 3 / 13 | Floating splines integrated. Remaining gaps include integer splines and strided color channels. |
 | Components | 3 / 5 | 3D labels and boxes integrated. Consider less parent storage for sparse masks and a single-ID bounds query. |
 | Distance | 1 / 1 | Exact 3D Float64 unit spacing integrated. Lower-dimensional watershed inputs still use SciPy. |
 
@@ -55,17 +58,12 @@ including zero stride on the singleton axis and one XY scratch plane
 for two active Gaussian passes. For constant median, count votes on
 real singleton axes when requested, but omit the synthetic Z axis.
 
-**P1 · Avoid repeated reads.** The current float checks in qim3d take
-two or three scalar reductions per eligible spatial call. On 64×96×128
-mixed-sign data they cost about 0.12 ms for Float32 and 0.24 ms for
-Float64 on the tested M1. Prefer the compatible numerical variants
-described below. If a separate check remains necessary, consider a
-whole-array `float_bounds(src)` returning finite min/max, a nonfinite
-flag and a negative-zero flag in one pass. No image-sized mask, no
-retained state and no output mutation. Test both precisions, signed
-zeros, both infinities, NaNs, extreme magnitudes and read-only views.
-Compare end-to-end times including the additional binding call before
-adopting it. Never reuse eligibility results across mutable calls.
+**Delivered · Floating bounds.** `float_bounds(src)` returns finite
+min/max plus nonfinite and negative-zero flags in one pass. The flags
+correctly detected a negative zero in the seeded Float32 test. The
+existing eligibility reductions were faster on both precisions on the M1.
+Keep the call available for clients needing finite-only extrema. Never
+reuse results across mutable calls.
 
 ## Boundary options requested for qim3d
 
@@ -86,8 +84,8 @@ image. Until an option is available, unsupported calls stay on SciPy.
 * **Delivered.** `gaussian_into(src, sigma, out, *, radius=None,
   scratch=None, mode="reflect", cval=0)` supports reflect, nearest,
   constant, mirror and wrap with typed ZYX passes. Keep those guarantees
-  when adding derivatives and per-axis mode sequences.
-* **P2 · Geometry.** Expose the zoom, sampling and affine modes below,
+  for the delivered derivatives and per-axis mode sequences.
+* **Delivered · Geometry.** Preserve the zoom, sampling and affine modes below,
   especially constant exterior for slices and rotations, nearest for
   volume warps, and grid-constant with grid mode for OME-Zarr. Keep
   endpoint clamping as a separate choice.
@@ -101,9 +99,9 @@ image. Until an option is available, unsupported calls stay on SciPy.
 
 | Priority | Deliverable | Main gap |
 |---|---|---|
-| P0 | Matching wheel and scalar contracts | Detect incompatible builds at load time. Verify fused Gaussian fixtures and retain typed scalar comparisons. |
+| P0 | Matching wheel and scalar contracts | Ship paired builds with the delivered load-time check. Verify fused Gaussian fixtures and retain typed scalar comparisons. |
 | P1 | Gaussian → Otsu → strict mask → labels and boxes | Otsu estimator semantics remain. Labels and boxes delivered. |
-| P1 | Linear exterior weights and Gaussian options | Remove host correction. Extend single partials to additional modes and orders. |
+| P1 | Integer spline output and separable extrema modes | Verify overshoot, half ties, shifted origins and boundaries. |
 | P2 | Interpolation, transforms, remaining estimators and tensor optimization | Match coordinates, precision, pass order and public output layout. |
 | P2 | Peak selection, watershed and local thickness | Implement global algorithms with explicit memory bounds and passes. |
 | P3 | Blob detection, profiles, color, wider dtype and argument coverage | Close remaining image-library calls and test complete workflows. |
@@ -209,13 +207,10 @@ Examples below use NumPy 2.5.5 and SciPy 1.18.1 on macOS arm64. Keep
 different numerical conventions available to other consumers. Please
 document deliberate differences even when no new variant is planned.
 
-1. **P0 · Matching library.** Provide `load(path) -> handle | None` for the
-   complete scalar release or an equivalent wheel check. A v1 library
-   with just `cp_v1_threshold` can pass today's probe and fail later with
-   `AttributeError`. Verify all required exports once before allocating or
-   writing output. Test missing and mismatched builds as well as a matching
-   build. This lets qim3d drop its temporary use of `_TYPES` and
-   `_threshold_name`. Never classify execution errors as unavailability.
+1. **Delivered · Matching library.** qim3d calls `load_matched(path)`
+   once per configured library and refuses incomplete pairs. Only the
+   archived adapters still need qim3d's manual export checks. Preserve
+   rejection before allocation and never retry an execution failure.
 2. **Resolved · Threshold promotion.** The binding specifies source
    precision. For `x = np.array([1.0], np.float32)` and
    `level = np.float64(1 - 2**-30)`, `x > level` is true and the binding
@@ -382,7 +377,7 @@ On the benchmark mask the parent array added 1.50 MiB.
 
 ```text
 median_plan(dtype, size=None, footprint=None, origin=0, mode="reflect", cval=0)
-grey_plan(kind, dtype, footprint=None, origin=0, mode="reflect", cval=0, *, size=None)
+grey_plan(kind, dtype, footprint=None, origin=0, mode="reflect", cval=0, *, size=None, axes=None, structure=None)
 ```
 
 Keep these whole-array plans for 2D and 3D Boolean, integer and floating
@@ -413,9 +408,21 @@ array order. No change to the shared axis convention is required.
 For example, compare `median_filter(a, (4,3), axes=(2,0), origin=(1,-1))`
 with size (4,3) and origin (−1,1) on axes (0,2) on SciPy 1.18.1.
 
-For non-flat 3D morphology also consider `grey_plan(..., structure=...)`
-with an additive or subtractive height at each active offset. Check
-asymmetric heights and unsigned extremes before enabling it.
+**Delivered · Non-flat morphology.** All six operations use
+`grey_plan(..., structure=heights)` on compatible 3D arrays. qim3d checks
+the active height range against the source, exterior votes and each
+pass before dispatch. Preserve the existing mathematical convention.
+**P2** Consider an optional SciPy-compatible integer store policy only
+if reproducible across platforms. For UInt8 [0,1,2] and heights [0,4,0],
+the pinned SciPy erosion gives [0,0,1]. For constant UInt32 100 and
+heights [0,0,4], the center is 100. Keep those cases on SciPy for now.
+
+**P1 · Per-axis extrema.** Accept a mode per selected axis in
+`grey_plan("minimum" | "maximum", dtype, size=..., mode=..., axes=...)`
+for separable rectangles. Use the existing supported YX/ZYX dtypes,
+caller destination and bounded line workspace. Compare shifted even
+supports on axes (2,0), nonzero cval, singleton and length-two axes
+against ndimage. Preserve rejection for sparse footprints.
 
 **Acceptance** — A positive singleton 7 stays 7 under reflected median.
 For C-order 1…8 in 2³, size 2 gives 5 at the far corner. Test asymmetric
@@ -450,8 +457,13 @@ scratch=None, mode="reflect", cval=0)` or an equivalent one-output
 operation. Start with one first partial on native C-order Float32/64
 YX and ZYX arrays in nearest and reflect modes. Preserve derivative
 sign, repeated edge taps, per-axis sigma, explicit radii, typed ZYX
-intermediates and the sampled derivative definition. Extend to mixed
-orders separately. Accept read-only sources and disjoint same-type
+intermediates and the sampled derivative definition.
+`gaussian_derivative_into(src, sigma, out, *, order, axes=None, radius=None,
+mode="reflect", cval=0, scratch=None)` now covers mixed orders 0–5 on
+Float32/64 with one typed line. **P2** For integer derivatives, consider
+a separately selectable typed store after each axis with the original
+ordering. Compare negative slopes, signed and unsigned extremes, zero
+sigma and mixed orders before enabling automatic selection. Accept read-only sources and disjoint same-type
 outputs. Use the existing Gaussian workspace bound. Test signed ramps,
 impulses, physical edges and per-axis orders against SciPy within 2e-5
 (Float32) or 1e-10 (Float64) on normalized images. Verify output identity
@@ -461,7 +473,7 @@ for a whole gradient but would allocate two unnecessary volumes for
 
 ## P2 · Geometry and resampling
 
-**P1 · Preserve exterior weights.** In the existing `sample_into` and
+**Delivered · Exterior weights.** In the existing `sample_into` and
 `affine_plan` linear nearest-exterior paths, clamp tap indices while
 preserving the fractional component of finite coordinates even beyond
 [−1, n]. Test UInt16
@@ -471,10 +483,9 @@ coordinates from `shear3d(a, 2, -3, 1, 2, -1, 3)` at (4,3,2) too.
 Before the host correction the shear gave 27736 where SciPy gave 27735.
 Compare both signs, repeated edge taps and all integer output types.
 Keep the borrowed Float64 fields immutable and avoid additional image
-storage. qim3d currently normalizes its own coordinate fields in bounded
-blocks. The correction can go once the variant is detectable.
+storage. Only the legacy qim3d route retains the correction.
 
-**P2 · Regular shear without fields.** Consider
+**Delivered · Regular shear without fields.** Keep
 `shear_plan(shape, dtype, shifts_zyx, order=1, mode="nearest")`.
 Use a 3×3 integer matrix indexed by displaced and driving axis, diagonal
 zero. Add the two NumPy linspace shifts in X,Y,Z order excluding the
@@ -512,8 +523,19 @@ random plane selection in qim3d.
 * Generate regular coordinates inside the kernel. For nonlinear warps
   prefer internal coordinate generation where practical. A 3D Float64
   coordinate field alone costs 24N bytes. Avoid dense coordinate volumes
-  for zoom or affine. Orders 2–5 need a separate spline
-  prefilter and boundary contract with full-line dependencies.
+  for zoom or affine. Orders 2–5 are integrated on floating inputs
+  using `prefilter=True`, one Float64 coefficient field and no additional
+  padded input copy.
+
+**P1 · Integer splines.** Extend the existing `prefilter=True` keyword
+on zoom_plan, sample_into and compatible affine plans to 2D and 3D
+integer images, starting with UInt8 and UInt16. Borrow aligned native
+C-order arrays and write the final same-type output once. Reuse the
+floating coefficient bound. Verify overshoot saturation, signed and
+unsigned half ties, impulse and monotone ramps, negative coordinates
+and each supported exterior against ndimage for orders 2–5. Report
+any one-level discrepancies separately from coordinate mismatches.
+Keep this opt-in until the conversion behavior is established.
 
 ## P2 · Reductions, derivatives and tensor analysis
 

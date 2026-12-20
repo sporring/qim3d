@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from qim3d import filters, operations, segmentation
+from qim3d import filters, morphology, operations, segmentation
 from qim3d.filters import _chunkprocessing as cp
 from qim3d.utils._misc import downscale_img
 from scripts.benchmark_maximum_calls import sample
@@ -30,6 +30,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "original", type=Path, help="directory with original qim3d modules"
+    )
+    parser.add_argument(
+        "--extensions",
+        action="store_true",
+        help="Benchmark the matched extensions only",
     )
     args = parser.parse_args()
 
@@ -75,6 +80,49 @@ def main():
             f"warm-up ratios {old[0] / new[0]:.2f}/{old[1] / new[1]:.2f}",
             flush=True,
         )
+
+    if args.extensions:
+        shear = original("volume_operations", "shear3d")
+        compare(
+            "shear3d",
+            lambda: shear(a, x_shift_z=4),
+            lambda: operations.shear3d(a, x_shift_z=4),
+            "sample_u16",
+        )
+        gaussian = original("common_filter_methods", "gaussian")
+        for order in [(0, 1, 1), (0, 0, 2)]:
+            compare(
+                f"Gaussian {order}",
+                lambda: gaussian(f, 1, order=order),
+                lambda: filters.gaussian(f, 1, order=order),
+                "derivative_volume_f32",
+                tol=2e-5,
+            )
+        heights = np.arange(27).reshape(3, 3, 3) / 32
+        for name in ("erode", "opening"):
+            old = original("common_morphologies", name)
+            new = getattr(morphology, name)
+            compare(
+                f"non-flat {name}",
+                lambda: old(f, 3, structure=heights),
+                lambda: new(f, 3, structure=heights),
+                "structured_volume_f32",
+                tol=2e-5,
+            )
+        for name, kwargs in [
+            ("stretch", dict(x_stretch=4)),
+            ("curve_warp", dict(x_amp=3, y_amp=2)),
+        ]:
+            old = original("volume_operations", name)
+            new = getattr(operations, name)
+            compare(
+                f"cubic {name}",
+                lambda: old(f, order=3, **kwargs),
+                lambda: new(f, order=3, **kwargs),
+                "spline_f32",
+                tol=2e-5,
+            )
+        return
 
     old_cc = original("connected_components", "connected_components")
     for conn in (1, 2, 3):

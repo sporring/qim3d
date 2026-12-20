@@ -1,5 +1,64 @@
 # ChunkProcessing experiment
 
+## Matched extensions · 20 December 2026
+
+Compared the original qim3d public functions from `6bebbc4` with
+`55068cb` plus this integration and the matched ChunkProcessing
+`68b8f10` release build. Both neighbors were clean at the initial
+inspection (StackProcessing `36d54f54`). Built from an isolated archive
+of the ChunkProcessing commit, excluding later worktree changes.
+
+| Public operation | Speedup over original qim3d | Peak traced MiB, original → integrated |
+|---|---:|---:|
+| Linear shear X along Z by 4, UInt16 | 4.43× | 55.51 → 1.50 |
+| Gaussian YX partial (0, 1, 1) | 2.02× | 3.01 → 3.00 |
+| Gaussian XX partial (0, 0, 2) | 2.00× | 3.01 → 3.00 |
+| Non-flat erosion | 9.85× | 3.00 → 3.00 |
+| Non-flat opening | 3.31× | 6.00 → 3.02 |
+| Cubic stretch X by 4 per side | 1.81× | 59.81 → 15.44 |
+| Cubic curve warp, X and Y amplitudes 3 and 2 | 1.72× | 87.37 → 33.36 |
+
+Run [benchmark_spatial.py](../scripts/benchmark_spatial.py) with
+`--extensions` and the [original modules](CHUNKPROCESSING.md).
+Use the same M1, single-worker limits, 64×96×128 input shape and seed
+as the preceding release described below. All rows except shear use
+normalized Float32. Gaussian σ = 1. Non-flat operations use a dense
+3³ kernel with heights 0 through 26 divided by 32. Check the complete
+output and one expected ABI call before timing. Require exact UInt16
+results and 2e−5 absolute and relative tolerance for Float32. Alternate
+call order, discard two warm-ups and compare medians of ten public
+calls including allocation and plan construction. Peak allocations
+use a separate warm call and tracemalloc. They include NumPy buffers
+and exclude untraced native allocations. They do not measure RSS.
+
+Shear now uses only the result and a fixed descriptor. The previous
+integrated path used 19.51 MiB on this case. Higher-order splines
+still need a Float64 coefficient field. Nearest padding requires
+(64+24) × (96+24) × (128+24) doubles here. The curve warp additionally
+generates three Float64 coordinate fields. The new floating bounds
+scan returned the expected extrema and flags, including a negative
+zero in seeded Float32 data. On finite mixed-sign data without negative
+zeros the existing NumPy eligibility checks took less than half the time
+for both precisions, so they remain in use.
+
+| Overlapping targeted pytest runs | Result |
+|---|---|
+| Before integration, new matching build | 289 passed |
+| Automatic selection with native checks enabled | 308 passed |
+| Strict native subset | 211 passed |
+| No binding or library configured | 120 passed, 188 skipped |
+
+All 4,384 additional differential cases passed. These included 840
+Gaussian derivative calls, 1,680 structured morphology calls, 64 spline
+warps and the earlier 1,800 integer geometry comparisons. The new floating
+cases used absolute and relative tolerances 2e−5 for Float32 and 1e−10
+for Float64. Integer comparisons were exact. The new adapter rejected
+the `988ba24` library. Its original matching adapter still executed
+maximum and the shear regression, falling back for newer calls in auto
+and rejecting them in require. The SciPy-blocked test covers mixed
+derivatives, structured erosion and cubic zoom in addition to the earlier
+pipeline. See the [remaining requests](CHUNKPROCESSING_REQUIREMENTS.md).
+
 ## Whole-volume spatial release · 20 December 2026
 
 Compared unmodified public qim3d functions from `6bebbc4` with

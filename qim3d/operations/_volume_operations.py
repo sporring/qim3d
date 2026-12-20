@@ -193,6 +193,9 @@ def shear3d(
 
     This function displaces voxels along one axis based on their position along another axis. It essentially "slides" the slices of the volume relative to each other. This is useful for data augmentation (creating variations for training) or correcting geometric distortions (e.g., deskewing data acquired from a misaligned stage).
 
+    For nearest and linear interpolation, current ChunkProcessing builds
+    compute the shifts directly without allocating coordinate grids.
+
     The `shift` parameters define the maximum displacement in pixels. The shift is applied linearly from `-shift` at one end of the axis to `+shift` at the other, resulting in a total range of `2 * shift`.
 
     Args:
@@ -207,7 +210,7 @@ def shear3d(
 
             * **0**: Nearest-neighbor (preserves original values, good for labels).
             * **1**: Linear interpolation (default, good for intensity data).
-            * **2-5**: Higher-order splines (smoother but slower).
+            * **2-5**: Higher-order splines. For compatible Float32 and Float64 inputs, ChunkProcessing uses a Float64 coefficient field padded by 12 samples per side to match nearest-edge interpolation.
 
     Returns:
         sheared_volume (np.ndarray):
@@ -312,7 +315,7 @@ def curve_warp(
 
             * **0**: Nearest-neighbor.
             * **1**: Linear interpolation (default).
-            * **2-5**: Higher-order splines.
+            * **2-5**: Higher-order splines. For compatible Float32 and Float64 inputs, ChunkProcessing uses a Float64 coefficient field padded by 12 samples per side to match nearest-edge interpolation.
 
     Returns:
         warped_volume (np.ndarray):
@@ -394,7 +397,7 @@ def stretch(
 
             * **0**: Nearest-neighbor (preserves integer labels).
             * **1**: Linear interpolation (default, good for intensity data).
-            * **2-5**: Higher-order splines.
+            * **2-5**: Higher-order splines. For compatible Float32 and Float64 inputs, ChunkProcessing uses a Float64 coefficient field padded by 12 samples per side to match nearest-edge interpolation.
 
     Returns:
         stretched_volume (np.ndarray):
@@ -473,7 +476,7 @@ def center_twist(
 
             * **0**: Nearest-neighbor.
             * **1**: Linear interpolation (default).
-            * **2-5**: Higher-order splines.
+            * **2-5**: Higher-order splines. For compatible Float32 and Float64 inputs, ChunkProcessing uses a Float64 coefficient field padded by 12 samples per side to match nearest-edge interpolation.
 
     Returns:
         twisted_volume (np.ndarray):

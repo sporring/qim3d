@@ -24,6 +24,12 @@ def _has_analysis_api(adapter):
     return hasattr(adapter, "tensor_plan")
 
 
+def _has_extensions(adapter):
+    # This release pairs the complete export check with corrected sampling,
+    # structured morphology, Gaussian derivatives and prefiltered splines.
+    return hasattr(adapter, "load_matched")
+
+
 @lru_cache(maxsize=1)
 def _load(path):
     if not path:
@@ -32,6 +38,9 @@ def _load(path):
         from bindings.python import _native
     except ImportError:
         return None, None
+    if _has_extensions(_native):
+        lib = _native.load_matched(path)
+        return (_native, lib) if lib is not None else (None, None)
     lib = _native.load(path)
     # Older v1 libraries may load successfully but lack the scalar exports.
     # Check the matching set once. The binding selects the kernel at call time.
@@ -119,13 +128,15 @@ def _dense(a):
     )
 
 
-def _compatible_values(src, operation):
+def _compatible_values(src, operation, limit=None):
     if operation == "threshold" or src.dtype.kind != "f":
         return True
     # Native rank filters use total ordering. Gaussian assumes finite samples
     # and adds symmetric pairs in float64. Reduce without a full-image mask.
     low, high = src.min(), src.max()
     if not (np.isfinite(low) and np.isfinite(high)):
+        return False
+    if limit is not None and max(-low, high) > limit:
         return False
     if operation == "gaussian" and src.dtype == np.float64:
         if max(-low, high) > np.finfo(np.float64).max / 4:
@@ -186,12 +197,24 @@ def _mixed_gaussian(call, lib):
 
 
 def _dispatch(
-    selection, operation, src, *args, out=None, plan=None, dtype=None, **kwargs
+    selection,
+    operation,
+    src,
+    *args,
+    out=None,
+    plan=None,
+    dtype=None,
+    limit=None,
+    **kwargs,
 ):
     adapter, lib = _binding(selection, operation)
     if lib is None:
         return NotImplemented
     spatial = hasattr(adapter, "label_into")
+    if (
+        operation == "gaussian_derivative" or (plan and "structure" in plan)
+    ) and not _has_extensions(adapter):
+        return _unsupported(selection, operation)
     if not spatial and ("axes" in kwargs or (plan and "axes" in plan)):
         return _unsupported(selection, operation)
     if plan is not None:
@@ -212,10 +235,12 @@ def _dispatch(
     else:
         name = operation + "_into"
     call = getattr(adapter, name, None)
-    if call is None or not _compatible_values(src, operation):
+    if call is None or not _compatible_values(src, operation, limit):
         return _unsupported(selection, operation)
 
     if plan is not None:
+        if "structure" in plan and not _safe_heights(src, operation, plan):
+            return _unsupported(selection, operation)
         params = (src.dtype,) if operation == "median" else (operation, src.dtype)
         try:
             prepared = call(lib, *params, **plan)
@@ -363,12 +388,50 @@ def _rank_constant(dtype, value):
     return limits.min <= value <= limits.max and float(value).is_integer()
 
 
+def _safe_heights(src, operation, plan):
+    """Bound each vote before SciPy and Rust can disagree on integer overflow."""
+    heights = plan["structure"]
+    if plan["footprint"] is not None:
+        heights = heights[plan["footprint"]]
+    if not heights.size:
+        return False
+    hmin, hmax = float(heights.min()), float(heights.max())
+    if not (math.isfinite(hmin) and math.isfinite(hmax)):
+        return False
+    if src.dtype.kind == "f":
+        # Leave headroom for two passes and the top-hat difference.
+        return max(abs(hmin), abs(hmax)) <= np.finfo(src.dtype).max / 8
+    limits = np.iinfo(src.dtype)
+    low, high = int(src.min()), int(src.max())
+    dilation = operation in ("dilation", "closing", "black_tophat")
+    for _ in range(1 if operation in ("erosion", "dilation") else 2):
+        if plan["mode"] == "constant":
+            low, high = min(low, float(plan["cval"])), max(high, float(plan["cval"]))
+        if dilation:
+            low, high = low + hmin, high + hmax
+        else:
+            low, high = low - hmax, high - hmin
+        if low < limits.min or high > limits.max:
+            return False
+        dilation = not dilation
+    return True
+
+
 def neighborhood(operation, a, size, footprint, dask, kwargs):
     selection = backend()
     if selection == "original":
         return NotImplemented
+    grey = operation in (
+        "erosion",
+        "dilation",
+        "opening",
+        "closing",
+        "black_tophat",
+        "white_tophat",
+    )
     if not (
-        kwargs.keys() <= {"mode", "origin", "output", "cval", "axes"}
+        kwargs.keys() <= {"mode", "origin", "output", "cval", "axes", "structure"}
+        and ("structure" not in kwargs or grey)
         and _volume(a, dask, kwargs)
         and (size is None) != (footprint is None)
     ):
@@ -455,7 +518,24 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     plan = dict(size=size, footprint=footprint, origin=origin, mode=boundary, cval=cval)
     if kwargs.get("axes") is not None:
         plan["axes"] = axes
-    return _dispatch(selection, operation, a, out=out, plan=plan)
+    structure = kwargs.get("structure")
+    limit = None
+    if structure is not None:
+        if not (
+            type(structure) is np.ndarray
+            and structure.shape == shape
+            and structure.dtype.kind in "iuf"
+            and a.dtype not in (np.bool_, np.uint32)
+            and axes == tuple(sorted(axes))
+        ):
+            return _unsupported(selection, operation)
+        if a.dtype.kind == "f":
+            limit = float(np.finfo(a.dtype).max) / 8
+            if boundary == "constant" and abs(float(cval)) > limit:
+                return _unsupported(selection, operation)
+        # With a dense kernel the structure itself defines the support.
+        plan.update(size=None, structure=structure)
+    return _dispatch(selection, operation, a, out=out, plan=plan, limit=limit)
 
 
 def tophat(volume, radius, background, dask):
@@ -567,8 +647,7 @@ def gaussian(a, sigma, dask, kwargs):
             type(m) is str and m in ("reflect", "nearest", "constant", "mirror", "wrap")
             for m in modes
         )
-        and all(type(o) is int and o in (0, 1) for o in orders)
-        and sum(orders) <= 1
+        and all(type(o) is int and 0 <= o <= 5 for o in orders)
         and all(type(s) in (int, float) and 0 <= s < 2**60 for s in sigmas)
         and type(truncate) in (int, float)
         and 0 <= truncate < 2**60
@@ -587,13 +666,21 @@ def gaussian(a, sigma, dask, kwargs):
     ):
         return _unsupported(selection, "gaussian")
     ordered = axes == tuple(sorted(axes))
-    if any(orders) and not (
-        a.dtype.kind == "f"
-        and dtype == a.dtype
-        and ordered
-        and boundary in ("reflect", "nearest")
-    ):
-        return _unsupported(selection, "gaussian")
+    operation = "gaussian"
+    limit = None
+    if any(orders):
+        if a.dtype.kind != "f" or dtype != a.dtype:
+            return _unsupported(selection, operation)
+        if not (sum(orders) == 1 and ordered and boundary in ("reflect", "nearest")):
+            operation = "gaussian_derivative"
+            # Reserve room for derivative gain at small scales and repeated
+            # typed stores. Zero scales are skipped, as in ndimage.
+            limit = float(np.finfo(dtype).max) / 4
+            for scale, order in zip(sigmas, orders):
+                if order and scale > 1e-15:
+                    limit *= (min(1.0, scale) / 4) ** order
+            if "constant" in modes and abs(float(cval)) > limit:
+                return _unsupported(selection, operation)
     if "constant" in modes:
         # Rust saturates integer stores. SciPy may wrap an out-of-range constant.
         limits = np.iinfo(dtype) if dtype.kind in "iu" else np.finfo(dtype)
@@ -612,9 +699,10 @@ def gaussian(a, sigma, dask, kwargs):
         # Preserve pass order and per-axis parameters at the true image rank.
         return _dispatch(
             selection,
-            "gaussian",
+            operation,
             a,
             tuple(s if s > 1e-15 else 0 for s in sigmas),
+            limit=limit,
             dtype=dtype,
             out=kwargs.get("output"),
             radius=radius,

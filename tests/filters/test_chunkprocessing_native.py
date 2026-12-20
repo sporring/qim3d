@@ -231,6 +231,9 @@ assert len(cc) == 1 and len(cc.get_bounding_box()) == 1
 assert _spatial.distance_transform_edt(a)[0, 0, 1] == 1
 assert _spatial.zoom(a, 2, order=1).shape == (6, 10, 14)
 assert filters.gaussian(a, 1, order=(1, 0, 0)).shape == a.shape
+assert filters.gaussian(a, 1, order=(1, 0, 1)).shape == a.shape
+assert morphology.erode(a, 3, structure=np.ones((3, 3, 3))).shape == a.shape
+assert _spatial.zoom(a, 2, order=3).shape == (6, 10, 14)
 assert "scipy.ndimage" not in sys.modules
 """
     subprocess.run([sys.executable, "-B", "-c", script], check=True)
@@ -880,3 +883,92 @@ def test_auto_mixed_spatial_gaussian(native, monkeypatch):
     np.testing.assert_allclose(
         dst, ndimage.gaussian_filter(src, 1, output=np.float64), rtol=2e-12, atol=2e-12
     )
+
+
+def test_matched_loader(native):
+    from qim3d.filters import _chunkprocessing as cp
+
+    adapter, _ = native
+    with (
+        patch.object(adapter, "load_matched", return_value=None) as loader,
+        patch.object(adapter, "load", side_effect=AssertionError("permissive load")),
+    ):
+        assert cp._load("incomplete") == (None, None)
+        loader.assert_called_once_with("incomplete")
+
+
+@pytest.mark.parametrize("dtype,tol", [("f4", 2e-5), ("f8", 1e-10)])
+def test_extended_derivatives(native, dtype, tol):
+    _, lib = native
+    for shape in ((5, 7), (3, 5, 7)):
+        src = np.random.default_rng(42).random(shape).astype(dtype)
+        src.flags.writeable = False
+        out = np.empty_like(src)
+        for kw in [
+            dict(order=1),
+            dict(order=(0, 2), axes=(-1, 0), mode=("mirror", "constant"), cval=0.25),
+            dict(order=(1, 1), axes=(0, -1), mode="nearest", radius=(2, 4)),
+            dict(order=1, axes=-1, mode="wrap"),
+            *[dict(order=i, axes=0) for i in (3, 4, 5)],
+        ]:
+            symbol = f"cp_v1_derivative_volume_f{src.itemsize * 8}"
+            with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+                assert filters.Gaussian(1.2, output=out, **kw)(src) is out
+                spy.assert_called_once()
+                args = spy.call_args.args
+                assert args[3] == src.ctypes.data and args[-4] == out.ctypes.data
+                assert args[-1] == max(shape)
+            expected = ndimage.gaussian_filter(src, 1.2, **kw)
+            np.testing.assert_allclose(out, expected, rtol=tol, atol=tol, strict=True)
+
+
+@pytest.mark.parametrize("dtype", ["u1", "i2", "f4", "f8"])
+def test_structured_morphology(native, dtype):
+    from qim3d import morphology
+
+    _, lib = native
+    rng = np.random.default_rng(19)
+    src = rng.integers(30, 180, size=(3, 5, 7)).astype(dtype)
+    src.flags.writeable = False
+    out = np.empty_like(src)
+    symbol = (
+        "cp_v1_structured_volume_"
+        + {"u1": "u8", "i2": "i16", "f4": "f32", "f8": "f64"}[dtype]
+    )
+    for kernel in [3, rng.random((2, 3, 4)) > 0.4]:
+        fp = np.ones((3, 3, 3), bool) if isinstance(kernel, int) else kernel
+        heights = rng.integers(-4, 5, size=fp.shape)
+        if src.dtype.kind == "f":
+            heights = heights * 0.125
+        heights.flags.writeable = False
+        opts = dict(structure=heights, mode="constant", cval=48)
+        for public, ref in GREY.items():
+            expected = getattr(ndimage, ref)(src, footprint=fp, **opts)
+            with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+                assert (
+                    getattr(morphology, public)(src, kernel, output=out, **opts) is out
+                )
+                spy.assert_called_once()
+            np.testing.assert_array_equal(out, expected, strict=True)
+
+
+def test_extension_limits(native, monkeypatch):
+    from qim3d import morphology
+
+    a = np.arange(3, dtype="u1").reshape(1, 1, 3)
+    h = np.array([[[0, 4, 0]]])
+    for src in (a, a.astype("u4") + 100, a.astype(bool)):
+        monkeypatch.setenv("QIM3D_BACKEND", "require")
+        with pytest.raises(NotImplementedError):
+            morphology.erode(src, h.shape, structure=h)
+        monkeypatch.setenv("QIM3D_BACKEND", "auto")
+        expected = ndimage.grey_erosion(
+            src, footprint=np.ones(h.shape, bool), structure=h
+        )
+        np.testing.assert_array_equal(
+            morphology.erode(src, h.shape, structure=h), expected
+        )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    for src, order in [(a, 2), (a.astype(float), 6), (np.full(a.shape, np.inf), 3)]:
+        with pytest.raises(NotImplementedError):
+            filters.gaussian(src, 1, order=order)

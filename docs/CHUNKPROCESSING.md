@@ -1,7 +1,7 @@
 # Experimental filter backend contract
 
-Target qim3d `8a41ebf` plus this integration on `chunkProcessingBackend`
-and ChunkProcessing `988ba24` with its matching whole-array binding.
+Target qim3d `55068cb` plus this integration on `chunkProcessingBackend`
+and ChunkProcessing `68b8f10` with its matching whole-array binding.
 See the [tested builds](CHUNKPROCESSING_RESULTS.md).
 See the [binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
 and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
@@ -31,7 +31,7 @@ before handing off storage and provide a strict comparison mode.
 An unknown mode raises ValueError. Existing size/footprint validation comes
 first. Keep debug logging for native hits and auto fallback reasons. Load
 `bindings.python._native` from the developer's Python path only on demand,
-calling `load(CHUNKPROCESSING_LIB)` once per configured path. Require a matching generic
+calling `load_matched(CHUNKPROCESSING_LIB)` once per configured path. Require a matching generic
 scalar release. Treat an incomplete library as unavailable
 before allocating a result. An older
 matched pair can still execute its supported subset. Treat a plan
@@ -47,9 +47,54 @@ imports inside the calls that use them. A fresh process must be able to
 import filters and morphology and execute compatible calls with SciPy
 blocked. Other qim3d modules and fallback paths still need SciPy.
 
+## Matched extensions at 68b8f10
+
+Use `_native.load_matched(path)` when present. Its result checks the
+binding's complete export set. Never retry a rejected pair with the
+permissive loader. Preserve the earlier symbol checks and dispatch subsets
+for older adapters. Public entry points, argument defaults and ownership
+rules stay unchanged. Gate these additions on the matched release.
+
+* Use `shear_plan(lib, shape, dtype, shifts_zyx, order, "nearest")`
+  for 3D nearest and linear shear with integer shift magnitudes ≤ 2⁵².
+  Preserve the original X,Y,Z addition order and linspace endpoints.
+  One output and constant scratch replace the three coordinate fields.
+  For arbitrary linear nearest-exterior coordinates, borrow them unchanged.
+  Require the UInt16 [5.1, 4.5, −0.6] regression to return 27735.
+* For Float32/64 images, use `prefilter=True` with orders 2–5 on
+  zoom_plan, sample_into and compatible rotation plans. Require the
+  original prefilter, same output type and finite inputs with room for
+  intermediate values. One Float64 coefficient field takes 8 × product
+  of the input lengths in bytes for constant mode. Add 24 to each real
+  length before multiplying for nearest or grid-constant. Avoid a padded
+  source copy. Retain the reference for integer splines. Test singleton
+  axes, edge extension, maps, stretch, dtype and workspace. Measure
+  full public calls before choosing the automatic subset. The measured
+  cubic warps support automatic selection. Higher-order rotation stays
+  on the reference path in 3D because SciPy filters one plane at a time.
+  The public blob rotation already specifies linear interpolation.
+* Keep the optimized first partial. For other positive derivative orders
+  use `gaussian_derivative_into(lib, src, sigma, out, order=..., axes=...,
+  radius=..., mode=..., cval=...)` on matching Float32/64 images.
+  Allow orders 0–5 per selected axis, any requested pass order, all five
+  Gaussian modes and skipped sigmas. Use a single typed scratch line.
+  Compare normalized derivatives and splines at absolute and relative
+  tolerances 2e−5 for Float32 and 1e−10 for Float64.
+* For all six grayscale morphology operations, pass `structure` to
+  `grey_plan` with the original 3D footprint or matching dense kernel.
+  Keep increasing axes, origin, exterior votes and typed stores per pass.
+  Accept finite heights with safe intermediates. Exclude Boolean, UInt32,
+  fractional heights on integer images and potentially overflowing votes.
+  Preserve exact integers, floating tolerances above, output identity and
+  disjoint storage. Test asymmetric supports and compound operations.
+  Two-pass plans use the binding's bounded row cache.
+* Compare `float_bounds(lib, src)` with existing eligibility reductions
+  before replacing them. The current NumPy checks were faster locally
+  and remain in use. No image-sized mask is needed.
+
 ## Whole-volume segmentation and sampling
 
-Target the matched spatial release `988ba24`. Apply the selection table
+These base contracts also apply to the earlier spatial release `988ba24`. Apply the selection table
 above to the following private calls in `qim3d._spatial`. Keep public
 signatures and defaults unchanged. Borrow nonempty native aligned dense
 C-order NumPy arrays for one synchronous call, including read-only input.
@@ -81,26 +126,27 @@ reference path. No new streaming or overlap protocol.
   Stretch uses explicit target dimensions and nearest exterior if the
   endpoint arithmetic agrees. Rotate generated blobs with
   `rotate_plan(lib, shape, dtype, angle, axes, order=1)` and expansion.
-  Use `affine_plan` for exactly representable shears. Apply each plan
+  Use `shear_plan` for nearest and linear shears. Apply each plan
   once into an empty same-type destination, without coordinate fields.
 * `map_coordinates(input, coordinates, order, mode)` uses
   `sample_into(lib, input, coordinates, order, mode, 0, out)` for arbitrary
   warps and slices. Borrow finite Float64 coordinates with one field
   per axis. Preserve existing formulas and axis order. Sampling requires
   finite 2D/3D scalar data, positive sizes, order 0 or 1 (Boolean only
-  order 0). Keep spline prefiltering, invalid inputs and strided channel
+  order 0) or the floating spline subset above. Keep invalid inputs and strided channel
   views on SciPy. Compare complete integer results exactly, floating
   samples with absolute and relative tolerances 2e−6 / 2e−12 for
   Float32 / Float64. Test exterior samples and half ties explicitly.
 
-For shear, require exact binary steps for affine execution. Otherwise
-use `sample_into` with the original linspace additions. For stretch,
-generate explicit coordinates if the last zoom coordinate differs from
-linspace. For integer linear interpolation, shift distant exterior
-coordinates by whole pixels into the adjacent exterior interval to
-retain repeated-tap weights. Use bounded blocks only on qim3d-owned
-fields. A borrowed field needing correction stays on the reference path.
+For stretch, generate explicit coordinates if the last zoom coordinate
+differs from linspace. For shear on the **older** spatial release, use
+an affine plan only for exactly representable steps. Otherwise use
+`sample_into` with the original linspace additions. Only older adapters
+need the exterior rounding correction. The host shifts distant exterior
+coordinates by whole pixels in bounded blocks on qim3d-owned fields.
+Borrowed fields needing correction stay on the reference path there.
 See the [counterexample](CHUNKPROCESSING_REQUIREMENTS.md).
+
 The three coordinate fields cost 24 bytes per output voxel. A rectangular
 slice only builds the selected plane. OME-Zarr supplies dtype and empty
 metadata to Dask to prevent synthetic native calls during graph creation.
@@ -113,7 +159,7 @@ selected order. Median and sparse footprints keep array order. Their
 origins follow selected order only when axes are omitted. Keep incompatible morphology
 footprints and duplicate axes on SciPy. For Gaussian, pass selected
 axes in requested order, scalar or per-axis modes, sigma, radius and
-optional order directly to gaussian_into. One first partial requires
+optional order to the appropriate Gaussian binding. The fast first partial requires
 matching Float32/64, increasing axes and reflect or nearest. Use the
 sampled derivative for this public contract. Test one output only and
 normalized-image agreement within 2e−5 / 1e−10 absolute and relative.
@@ -294,8 +340,9 @@ handling and no directional buffers.
 
 ### Gaussian derivatives and structure tensors
 
-Use the single-partial binding described above for compatible
-`filters.gaussian(order=...)` requests. Other derivatives still use SciPy. A scalar order applies on each axis. A single requested
+For `filters.gaussian(order=...)`, use the fast first partial when
+eligible and the ordered derivative binding for other supported requests.
+Keep integer and unsupported floating derivatives on the reference path. A scalar order applies on each axis. A single requested
 partial requires one destination. Allocating three components to discard
 two violates the memory contract. Use the private whole-gradient route
 for all three components, and the fused native plan for tensors.
@@ -410,10 +457,11 @@ export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 git show 6bebbc4:qim3d/filters/_common_filter_methods.py > "$out/original.py"
 git show 6bebbc4:qim3d/morphology/_common_morphologies.py > "$out/morph.py"
 git show 6bebbc4:qim3d/processing/_structure_tensor.py > "$out/tensor.py"
-for name in operations/_volume_operations segmentation/_connected_components segmentation/_common_segmentation_methods utils/_misc filters/_common_filter_methods; do
+for name in operations/_volume_operations segmentation/_connected_components segmentation/_common_segmentation_methods utils/_misc filters/_common_filter_methods morphology/_common_morphologies; do
     git show "6bebbc4:qim3d/$name.py" > "$out/${name#*/}.py"
 done
 python -B -m scripts.benchmark_spatial "$out"
+python -B -m scripts.benchmark_spatial "$out" --extensions
 python -B -m scripts.benchmark_array_filters "$out/original.py" "$out/morph.py" --original-tensor "$out/tensor.py" > "$out/array-filters.csv"
 python -B -m scripts.benchmark_maximum_calls --filters "$out/original.py" > "$out/filters.csv"
 for run in 1 2 3; do
@@ -454,11 +502,11 @@ separately. This experiment reads the shared fixtures in place.
 | Maximum and minimum | Both centered size-three reductions showed large UInt16 gains. Validate other targets before promoting either. StackProcessing's pairwise maximum is a separate operation. |
 | Threshold and histograms | Prefer NumPy for standalone masks. Evaluate merged block counts for integer histograms with exact bins and ties. Preserve subsampling, constant-image exceptions and scikit-image estimators. For [0,0,0,10,10,10] qim3d Otsu returns 0, the StackProcessing midpoint is 5. Intensity statistics select positive values after masking. |
 | Median | Use the general plan for even sizes, footprints and singleton constant padding. Keep the reflected odd-cube fast path. |
-| Morphology | Use full grayscale plans with flat footprints. StackProcessing's separate directional binary approximation has different support. Keep the 3D public contract. |
-| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Use the single-output kernel for one eligible first partial. Derivative order, sign, smoothing factors and selected axes still matter. |
+| Morphology | Use full grayscale plans with flat footprints or safe numeric heights. StackProcessing's separate directional binary approximation has different support. Keep the 3D public contract. |
+| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Use one destination for sampled floating derivatives of orders 0–5. Derivative order, sign, smoothing factors and selected axes still matter. |
 | Structure tensors, vectors and RGB | Preserve optional seeded noise, ascending eigenvalues, eigenvector choice and component-first (3,Z,Y,X) or (3,3,Z,Y,X) results. RGB overlay uses trailing channels. Never infer channels from extent three. Accept packed strides or separately retained component planes independently when designing future calls. No compulsory .NET packing. |
 | Components and distances | Use whole-volume labels, boxes and unsigned EDT. Keep peak selection and watershed flooding in scikit-image. |
-| Resampling and interpolation | Use nearest and linear plans or coordinate fields. Retain SciPy for higher orders, strided channels and unsupported layouts. |
+| Resampling and interpolation | Use nearest and linear plans or coordinate fields plus prefiltered floating splines. Retain SciPy for integer splines, strided channels and unsupported layouts. |
 
 The background for the cross-client examples is in ChunkProcessing
 spec/README.md and docs/INVENTORY.md. Keep metadata, warnings, saved

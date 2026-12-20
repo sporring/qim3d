@@ -436,9 +436,11 @@ def gaussian(
     change integer values slightly, especially near a threshold.
 
     Current bindings can smooth UInt8 and UInt16 into Float32 or Float64,
-    preserving fractions between passes. One first partial on Float32 or
-    Float64 uses the sampled Gaussian derivative in increasing axis order
-    with reflect or nearest boundaries. Other derivatives use SciPy in auto.
+    preserving fractions between passes. Float32 and Float64 support
+    sampled derivatives of orders 0–5 per selected axis. A single first
+    partial in increasing axis order uses the optimized reflect or nearest
+    kernel. Higher and mixed orders preserve the requested pass order.
+    Unsupported combinations use SciPy in automatic mode.
     With `dask=True`, qim3d uses `dask_image.ndfilters.gaussian_filter`.
 
     Args:

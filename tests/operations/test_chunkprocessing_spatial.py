@@ -1,6 +1,7 @@
 """Whole-volume compatibility and opt-in checks against the spatial ABI."""
 
 import os
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -254,7 +255,90 @@ def test_sampling_borrowed_coordinates(native, monkeypatch, volume):
         actual, ndimage.map_coordinates(volume, coords, order=1, mode="nearest")
     )
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(NotImplementedError):
-        _spatial.map_coordinates(volume, coords, 1, "nearest")
+    _, lib = native
+    with patch.object(lib, "cp_v1_sample_u16", wraps=lib.cp_v1_sample_u16) as call:
+        assert _spatial.map_coordinates(volume, coords, 1, "nearest")[0] == 27735
+        call.assert_called_once()
+    np.testing.assert_array_equal(coords, [[5.1], [4.5], [-0.6]])
+    # Older bindings need the host correction and cannot modify borrowed fields.
+    with patch.object(
+        cp, "_load", return_value=(SimpleNamespace(label_into=True), lib)
+    ):
+        with pytest.raises(NotImplementedError):
+            _spatial.map_coordinates(volume, coords, 1, "nearest")
     with pytest.raises(NotImplementedError):
         _spatial.map_coordinates(volume, np.full((3, 1), np.nan), 0)
+
+
+def test_direct_shear(native, monkeypatch, volume):
+    adapter, lib = native
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    expected = operations.shear3d(volume, 2, -3, 1, 2, -1, 3)
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    monkeypatch.setattr(
+        np, "linspace", lambda *args: pytest.fail("explicit coordinates")
+    )
+    with (
+        patch.object(adapter, "shear_plan", wraps=adapter.shear_plan) as plan,
+        patch.object(lib, "cp_v1_sample_u16", wraps=lib.cp_v1_sample_u16) as call,
+    ):
+        result = operations.shear3d(volume, 2, -3, 1, 2, -1, 3)
+        call.assert_called_once()
+        plan.assert_called_once()
+    np.testing.assert_array_equal(result, expected, strict=True)
+    assert result[4, 3, 2] == 27735
+
+
+@pytest.mark.parametrize("dtype,tol", [("f4", 2e-5), ("f8", 1e-10)])
+@pytest.mark.parametrize("order", [2, 3, 4, 5])
+def test_splines(native, volume, monkeypatch, dtype, tol, order):
+    from qim3d import _spatial
+
+    _, lib = native
+    src = volume.astype(dtype) / 65536.0
+    src.flags.writeable = False
+    symbol = f"cp_v1_spline_f{src.itemsize * 8}"
+    coords = np.array([[0, -0.5, 4, 4.1], [1, 1, 2, 1], [2.5, 3, 8, 3]])
+    for fn in [
+        lambda: _spatial.zoom(src[0], 1.25, order=order),
+        lambda: _spatial.zoom(
+            src[:1], 1.5, order=order, mode="grid-constant", grid_mode=True
+        ),
+        lambda: _spatial.map_coordinates(src, coords, order, "nearest"),
+        lambda: operations.stretch(src, 1, order=order),
+        lambda: operations.shear3d(src, x_shift_z=1, order=order),
+        lambda: _spatial.rotate(src[0], 31, (0, 1), order),
+    ]:
+        monkeypatch.setenv("QIM3D_BACKEND", "original")
+        expected = fn()
+        monkeypatch.setenv("QIM3D_BACKEND", "require")
+        with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+            actual = fn()
+            spy.assert_called_once()
+            args = spy.call_args.args
+            assert args[3] == src.ctypes.data and args[8] == actual.ctypes.data
+        np.testing.assert_allclose(actual, expected, rtol=tol, atol=tol, strict=True)
+    with pytest.raises(NotImplementedError):
+        _spatial.zoom(src, 2, order=order, prefilter=False)
+    with pytest.raises(NotImplementedError):
+        _spatial.zoom(volume, 2, order=order)
+
+
+@pytest.mark.parametrize("grid", [False, True])
+def test_spline_workspace_and_failure(native, monkeypatch, volume, grid):
+    from qim3d import _spatial
+
+    _, lib = native
+    src = volume.astype(np.float32)
+    kw = dict(order=3, grid_mode=grid, mode="grid-constant" if grid else "constant")
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with patch.object(lib, "cp_v1_spline_f32", wraps=lib.cp_v1_spline_f32) as spy:
+        _spatial.zoom(src, 0.75, **kw)
+        spy.assert_called_once()
+        assert spy.call_args.args[-1] == np.prod(
+            np.array(src.shape) + (24 if grid else 0)
+        )
+    with patch.object(lib, "cp_v1_spline_f32", return_value=3) as spy:
+        with pytest.raises(RuntimeError, match="Native execution"):
+            _spatial.zoom(src, 0.75, **kw)
+        spy.assert_called_once()

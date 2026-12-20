@@ -1,5 +1,14 @@
 # Can ChunkProcessing handle qim3d's image processing?
 
+**Matched extensions `68b8f10` · 20 December 2026.** Automatic selection
+now covers direct nearest and linear shear, corrected exterior sampling,
+prefiltered Float32/64 spline orders 2–5, mixed floating Gaussian
+derivatives through order five and eligible non-flat grayscale morphology.
+The matching loader rejects incomplete libraries before dispatch.
+The [handover](CHUNKPROCESSING_REQUIREMENTS.md) lists remaining gaps,
+including integer spline output, separable extrema with per-axis modes
+and unsafe integer morphology votes. Keep the SciPy dependency for now.
+
 **Spatial release `988ba24` · 20 December 2026.** The 18 ndimage
 functions in the original direct-use inventory now each have an
 eligible replacement. qim3d maps connectivity directly and calls

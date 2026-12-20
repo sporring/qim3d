@@ -23,34 +23,36 @@ def _binding(operation, src, *, valid=True, order=None):
         )
     else:
         eligible = cp._volume(src, False, {}) and (src.ndim == 3 or order is not None)
-    if (
-        not valid
-        or not eligible
-        or (
-            order is not None
-            and not (
-                type(order) is int
-                and order in (0, 1)
-                and (order == 0 or src.dtype.kind != "b")
-            )
+    if order is not None and eligible:
+        eligible = type(order) is int and (
+            order == 0
+            or (order == 1 and src.dtype.kind != "b")
+            or (2 <= order <= 5 and src.dtype.kind == "f")
         )
-    ):
+    if not valid or not eligible:
         cp._unsupported(selection, operation)
         return None
     adapter, lib = cp._binding(selection, operation)
     if lib is None:
         return None
+    spline = order is not None and order > 1
     if not hasattr(adapter, "label_into") or (
-        order is not None and src.dtype.kind == "f" and not _finite(src)
+        spline and not cp._has_extensions(adapter)
     ):
         cp._unsupported(selection, operation)
         return None
+    if order is not None and src.dtype.kind == "f":
+        # Conservative headroom for coefficient recursion and spline overshoot.
+        limit = float(np.finfo(src.dtype).max) / (4096 if spline else 1)
+        if not (src.min() >= -limit and src.max() <= limit):
+            cp._unsupported(selection, operation)
+            return None
     return adapter, lib
 
 
-def _finite(a):
-    # Avoid an image-sized isfinite mask.
-    return np.isfinite(a.min()) and np.isfinite(a.max())
+def _prefilter(order):
+    # Older bindings do not take this keyword, even for linear sampling.
+    return {"prefilter": True} if order > 1 else {}
 
 
 def _result(operation, result, out):
@@ -154,13 +156,23 @@ def zoom(input, zoom, order, mode="constant", grid_mode=False, prefilter=True):
         input,
         order=order,
         valid=shape
+        and type(order) is int
+        and (order < 2 or prefilter is True)
         and min(shape) > 0
         and (mode, grid_mode) in (("constant", False), ("grid-constant", True)),
     )
     if binding is not None:
         adapter, lib = binding
         plan = adapter.zoom_plan(
-            lib, input.shape, shape, input.dtype, order, mode, 0, grid_mode
+            lib,
+            input.shape,
+            shape,
+            input.dtype,
+            order,
+            mode,
+            0,
+            grid_mode,
+            **_prefilter(order),
         )
         return _apply("zoom", input, plan)
     from scipy import ndimage
@@ -171,12 +183,25 @@ def zoom(input, zoom, order, mode="constant", grid_mode=False, prefilter=True):
 
 
 def rotate(src, angle, axes, order):
-    binding = _binding("rotate", src, order=order)
+    # SciPy filters 3D rotations one plane at a time. Avoid introducing a
+    # volume-sized coefficient field for a higher-order rotation.
+    binding = _binding(
+        "rotate",
+        src,
+        order=order,
+        valid=type(order) is int and (order <= 1 or getattr(src, "ndim", None) == 2),
+    )
     if binding is not None:
         adapter, lib = binding
         try:
             plan = adapter.rotate_plan(
-                lib, src.shape, src.dtype, angle, axes=axes, order=order
+                lib,
+                src.shape,
+                src.dtype,
+                angle,
+                axes=axes,
+                order=order,
+                **_prefilter(order),
             )
         except ValueError:
             cp._unsupported(cp.backend(), "rotate")
@@ -187,19 +212,25 @@ def rotate(src, angle, axes, order):
     return ndimage.rotate(src, angle, axes, order=order)
 
 
-def _coordinates_supported(src, coords, order, mode, owned):
+def _coordinates_supported(adapter, src, coords, order, mode, owned):
     if not (
         cp._dense(coords)
         and coords.dtype == np.float64
         and coords.size
         and 2 <= coords.ndim <= 4
         and len(coords) == src.ndim
-        and _finite(coords)
+        and np.isfinite(coords.min())
+        and np.isfinite(coords.max())
     ):
         return False
-    if order != 1 or mode != "nearest" or src.dtype.kind not in "iu":
+    if (
+        cp._has_extensions(adapter)
+        or order != 1
+        or mode != "nearest"
+        or src.dtype.kind not in "iu"
+    ):
         return True
-    # The spatial ABI clamps linear coordinates to [-1, n]. Outside this
+    # The earlier spatial ABI clamps linear coordinates to [-1, n]. Outside this
     # range SciPy repeats the edge taps but retains their fractional weights.
     # Shift by whole pixels into the adjacent exterior interval to preserve
     # integer half ties. Only touch private coordinate fields, in bounded blocks.
@@ -226,9 +257,11 @@ def map_coordinates(src, coords, order, mode="constant", *, owned=False):
     )
     if binding is not None:
         adapter, lib = binding
-        if _coordinates_supported(src, coords, order, mode, owned):
+        if _coordinates_supported(adapter, src, coords, order, mode, owned):
             out = np.empty(coords.shape[1:], src.dtype)
-            result = adapter.sample_into(lib, src, coords, order, mode, 0, out)
+            result = adapter.sample_into(
+                lib, src, coords, order, mode, 0, out, **_prefilter(order)
+            )
             return _result("map_coordinates", result, out)
         cp._unsupported(cp.backend(), "map_coordinates")
     from scipy import ndimage
@@ -245,7 +278,9 @@ def stretch(src, shape, order):
         for n, m in zip(src.shape, shape)
     ):
         adapter, lib = binding
-        plan = adapter.zoom_plan(lib, src.shape, shape, src.dtype, order, "nearest")
+        plan = adapter.zoom_plan(
+            lib, src.shape, shape, src.dtype, order, "nearest", **_prefilter(order)
+        )
         return _apply("stretch", src, plan)
     coords = np.empty((3, *shape), np.float64)
     for axis, (n, m) in enumerate(zip(src.shape, shape)):
@@ -254,9 +289,19 @@ def stretch(src, shape, order):
 
 
 def shear(src, shifts, order):
-    """Use affine sampling only when linspace steps are exact binary fractions."""
-    if cp.backend() == "original":
+    """Use the exact shear descriptor or the older binary-step affine subset."""
+    if type(order) is not int or order not in (0, 1):
         return NotImplemented
+    binding = _binding("shear3d", src, order=order)
+    if binding is None:
+        return NotImplemented
+    adapter, lib = binding
+    if cp._has_extensions(adapter):
+        if any(abs(s) > 2**52 for row in shifts for s in row):
+            return NotImplemented
+        plan = adapter.shear_plan(lib, src.shape, src.dtype, shifts, order, "nearest")
+        return _apply("shear3d", src, plan)
+
     # The integer bound keeps intermediate sums exactly representable even
     # when the binary step denominator is as large as the longest dimension.
     if max(*src.shape, *(abs(s) for row in shifts for s in row)) >= 2**24:
@@ -267,10 +312,6 @@ def shear(src, shifts, order):
             denominator = span // gcd(2 * shift, span)
             if denominator & (denominator - 1):  # Not a power of two.
                 return NotImplemented
-    binding = _binding("shear3d", src, order=order)
-    if binding is None:
-        return NotImplemented
-    adapter, lib = binding
     shifts = np.asarray(shifts, np.float64)
     matrix = np.eye(3) + 2 * shifts / spans
     plan = adapter.affine_plan(
