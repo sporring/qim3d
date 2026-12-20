@@ -10,6 +10,20 @@ inventory at an earlier pin.
 Use the adapter and library from the same pin. ABI v1 alone does not
 identify the scalar bindings. Earlier benchmarks refer to older releases.
 
+## Numerical decisions
+
+For new kernels, prioritize accuracy against an independent mathematical
+reference and consistent results across platforms. Preserve public
+parameters, requested boundary conditions, dtype and output ownership.
+Treat SciPy comparisons as evidence. Traversal-dependent NaN behavior,
+intermediate integer wraparound and platform-specific overflow are
+insufficient reasons to add compatibility modes.
+
+The [remaining Section 1 requests](CHUNKPROCESSING_REMAINING.md)
+describe how to test the remaining numerical cases. The sections below
+describe current dispatch. Changing a result convention requires explicit
+fixtures and documentation of the impact on existing scripts.
+
 ## Selection and failure policy
 
 Keep [the existing entry points](../qim3d/filters/_common_filter_methods.py).
@@ -278,8 +292,8 @@ change integer results and require an extra scratch plane. Two active
 axes need one plane, which is the size of the 2D image. Threshold retains
 its original rank.
 
-Float32 and Float64 spatial calls require an additional compatibility
-check until the binding can handle exceptional values like SciPy.
+Float32 and Float64 spatial calls currently check eligibility until
+the exceptional-value rules are established for each operation.
 After checking parameters, storage and library availability, use scalar
 reductions without a temporary image. Decline NaNs, infinities, negative
 zero (including a constant rank-filter exterior that converts to
