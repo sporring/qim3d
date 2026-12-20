@@ -32,6 +32,18 @@ def peak_rss():
     )
 
 
+def check_filter_result(operation, result, reference):
+    """Verify whole results outside timing, including the three-pass Gaussian."""
+    import numpy as np
+
+    if operation != "gaussian":
+        np.testing.assert_array_equal(result, reference, strict=True)
+        return 0
+    # UInt16, sigma=1 on all three axes. Widen before subtracting.
+    np.testing.assert_allclose(result, reference, rtol=0, atol=3, strict=True)
+    return int(np.max(np.abs(np.subtract(result, reference, dtype=np.int32))))
+
+
 def measure(operation, backend, reuse, shape):
     start = perf_counter_ns()
     import numpy as np
@@ -86,7 +98,7 @@ def measure(operation, backend, reuse, shape):
             if operation == "gaussian":
                 return cp.gaussian_zyx_into(lib, a, param, dst)
             if operation == "median":
-                return cp.median_into(lib, a, param // 2, dst)
+                return cp.median_into(lib, a, param // 2, dst, mode="reflect")
             return getattr(cp, operation + "_into")(lib, a, dst)
         if operation == "threshold":
             return threshold(a)
@@ -128,8 +140,7 @@ def measure(operation, backend, reuse, shape):
         error = float(np.max(np.abs(result - reference)))
     else:
         expected = a > 32767 if operation == "threshold" else filtering(a, param)
-        np.testing.assert_array_equal(result, expected, strict=True)
-        error = 0
+        error = check_filter_result(operation, result, expected)
     steady = median(times[3:])
     return dict(
         operation=operation,

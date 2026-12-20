@@ -1,5 +1,27 @@
 # ChunkProcessing experiment
 
+## Boundary and rounding checks · 20 December 2026
+
+Tested ChunkProcessing `68f9e20` with qim3d `7a80fbe` plus this change
+on macOS arm64, NumPy 2.5.5 and SciPy 1.18.1. The earlier speed tables
+below describe their original pins.
+
+* Median matched SciPy exactly in 140 comparisons across bool and the six
+  integer types, sides 1, 3, 5 and 7, and shapes 2×2×2, 3×4×7 and 1×3×7.
+  We tested reflection everywhere and zero padding on the first two
+  shapes. ChunkProcessing's `benchmarks/MEDIAN.md` reports 182.99 ms
+  for reflection versus 167.76 ms for zero on 64×96×128 UInt16 at size
+  3 on M1. Both use 54 bytes of sample scratch. qim3d explicitly selects
+  reflection by default to preserve edge values.
+* The fused Gaussian matched the updated native singleton fixture,
+  including 255 at σ = 3 where SciPy returned 254. For each of six
+  integer types we tested independent singletons at the type minimum,
+  7, 111 and the type maximum, with σ = 0.01 through 5 in steps of
+  0.01. Of 12,000 comparisons, 496 differed from SciPy. The largest
+  absolute difference was three intensity levels after three passes.
+  This sweep deliberately stresses truncation on constant inputs.
+  It does not estimate the frequency of differences in real images.
+
 ## Optimized Gaussian · 20 December 2026
 
 **2.65× median speedup over unmodified qim3d 1.7.0** for

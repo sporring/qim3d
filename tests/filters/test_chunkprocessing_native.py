@@ -111,12 +111,17 @@ def test_shared_fixtures(native):
         filters.Threshold(case["threshold"])(a), expected, strict=True
     )
     for case in json.loads((fixtures / "gaussian-singletons.json").read_text()):
-        for value, expected in zip((1, 7, 255, 65535), case["expected"], strict=True):
+        expected_values = case.get("fused", case["expected"])
+        for value, expected in zip((1, 7, 255, 65535), expected_values, strict=True):
             voxel = np.full((1, 1, 1), value, dtype=np.uint16)
             out = filters.gaussian(voxel, case["sigma"])
             assert out.item() == expected
-            np.testing.assert_array_equal(
-                out, ndimage.gaussian_filter(voxel, case["sigma"]), strict=True
+            np.testing.assert_allclose(
+                out,
+                ndimage.gaussian_filter(voxel, case["sigma"]),
+                atol=3,
+                rtol=0,
+                strict=True,
             )
     for case in json.loads((fixtures / "maximum.json").read_text()):
         shape = case["shape_zyx"]
@@ -130,6 +135,28 @@ def test_shared_fixtures(native):
             lo, hi = case["expected_box_zyx"]
             expected[tuple(map(slice, lo, hi))] = case["value"]
         np.testing.assert_array_equal(filters.Maximum(3)(a), expected, strict=True)
+
+
+@pytest.mark.parametrize(
+    "options,boundary",
+    [
+        ({}, "reflect"),
+        ({"mode": "reflect"}, "reflect"),
+        ({"mode": "constant"}, "zero"),
+        ({"mode": "constant", "cval": 0.0}, "zero"),
+    ],
+)
+def test_median_boundary(native, options, boundary):
+    adapter, lib = native
+    src = np.arange(1, 28, dtype=np.uint16).reshape(3, 3, 3)
+    src.flags.writeable = False
+    expected = ndimage.median_filter(src, 3, **options)
+    out = np.empty_like(src)
+    with patch.object(adapter, "median_into", wraps=adapter.median_into) as call:
+        assert filters.Median(3, output=out, **options)(src) is out
+        call.assert_called_once_with(lib, src, 1, out, mode=boundary)
+    np.testing.assert_array_equal(out, expected, strict=True)
+    assert (out[0, 0, 0] == 0) == (boundary == "zero")
 
 
 def test_auto_pipeline(native, monkeypatch):
@@ -272,6 +299,7 @@ def test_floating_threshold(native, dtype):
         (0, None),
         (1e-15, None),
         (2.5, None),
+        (2.63, None),
         ((0.0, 1.5, 2.0), (3, 0, 2)),
         ((1.0, 0.0, 1.0), 1),
     ],
@@ -283,7 +311,27 @@ def test_gaussian_rounding_and_identity(native, sigma, radius):
         expected = ndimage.gaussian_filter(a, sigma, radius=radius)
         result = filters.gaussian(a, sigma, radius=radius, order=0, mode="reflect")
         assert not np.shares_memory(a, result)
-        np.testing.assert_array_equal(result, expected, strict=True)
+        # Combining the three passes must match the native passes exactly.
+        staged = a
+        sigmas = np.broadcast_to(sigma, (3,))
+        radii = (
+            np.floor(4 * sigmas + 0.5)
+            if radius is None
+            else np.broadcast_to(radius, (3,))
+        )
+        budget = 0
+        for axis, s in enumerate(sigmas.tolist()):
+            one_axis = [0, 0, 0]
+            one_axis[axis] = s
+            reference = ndimage.gaussian_filter(staged, one_axis, radius=radius)
+            staged = filters.gaussian(staged, one_axis, radius=radius)
+            tolerance = int(s > 1e-15 and radii[axis] > 0)
+            np.testing.assert_allclose(
+                staged, reference, atol=tolerance, rtol=0, strict=True
+            )
+            budget += tolerance
+        np.testing.assert_array_equal(result, staged, strict=True)
+        np.testing.assert_allclose(result, expected, atol=budget, rtol=0, strict=True)
 
 
 def test_bool_and_integer_pipeline(native):

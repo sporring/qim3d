@@ -66,6 +66,8 @@ class Threshold(FilterBase):
 
 
 class Gaussian(FilterBase):
+    """Apply `gaussian` with its reflected edges and backend-specific rounding."""
+
     def __init__(self, sigma: float, *args, **kwargs):
         """
         Gaussian filter initialization.
@@ -127,6 +129,11 @@ class Sobel(FilterBase):
 
 
 class Median(FilterBase):
+    """Apply `median` with reflected edges by default, even on ChunkProcessing.
+
+    Reflection can be slower than zero padding but preserves qim3d's edge values.
+    """
+
     def __init__(
         self, size: float = None, footprint: np.ndarray = None, *args, **kwargs
     ):
@@ -410,6 +417,10 @@ def gaussian(
     """
     Applies a Gaussian blur to smooth the 3D volume and reduce noise.
 
+    The optional ChunkProcessing backend uses reflected boundaries and
+    filters in Z, Y, X order. Fused arithmetic can change integer values
+    slightly compared with SciPy, especially near a threshold.
+
     This function acts as a low-pass filter, effectively attenuating high-frequency noise (denoising) while blurring edges. The function wraps `scipy.ndimage.gaussian_filter` for standard processing and `dask_image.ndfilters.gaussian_filter` for parallelized, memory-efficient computation on large datasets.
 
     Args:
@@ -508,6 +519,11 @@ def median(
 ) -> np.ndarray:
     """
     Applies a median filter to remove impulse noise (salt-and-pepper) while preserving edges.
+
+    By default, qim3d reflects samples at the image edges. This can be
+    slower than ChunkProcessing's standalone zero padding, but preserves
+    SciPy's edge values without allocating a padded image. Use
+    `mode="constant", cval=0` only if exterior samples should count as zeros.
 
     This non-linear filter replaces each voxel with the median value of its neighbors. Unlike Gaussian blurring, which can fuzzy boundaries, the median filter is particularly effective at despeckling images (removing isolated bright or dark outliers) without blurring sharp transitions or structural details. It supports both standard in-memory processing and parallelized execution via Dask for large datasets.
 

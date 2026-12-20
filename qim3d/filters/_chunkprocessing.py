@@ -49,13 +49,13 @@ def _dense(a):
     )
 
 
-def _dispatch(mode, operation, supported, src, *args, out=None, **kwargs):
-    if mode not in ("auto", "require"):
+def _dispatch(backend, operation, supported, src, *args, out=None, **kwargs):
+    if backend not in ("auto", "require"):
         raise ValueError("QIM3D_BACKEND must be original, auto or require")
     if supported:
         adapter, lib = _load(os.getenv("CHUNKPROCESSING_LIB"))
         if lib is None:
-            if mode == "require":
+            if backend == "require":
                 raise RuntimeError("ChunkProcessing binding or library unavailable")
             _logger.debug("%s fallback: ChunkProcessing unavailable", operation)
             return NotImplemented
@@ -73,7 +73,7 @@ def _dispatch(mode, operation, supported, src, *args, out=None, **kwargs):
             _logger.debug("%s executed by ChunkProcessing", operation)
             return result
 
-    if mode == "require":
+    if backend == "require":
         raise NotImplementedError(
             f"Unsupported ChunkProcessing request for {operation}"
         )
@@ -115,16 +115,18 @@ def threshold(a, level):
     return _dispatch(mode, "threshold", level is not None, a, level)
 
 
-def _volume(a, dask, kwargs):
+def _volume(a, dask, kwargs, *, zero=False):
     boundary = kwargs.get("mode", "reflect")
     out = kwargs.get("output")
     return (
         dask is False
         and type(boundary) is str
-        and boundary == "reflect"
+        and boundary == ("constant" if zero else "reflect")
         and _dense(a)
         and a.ndim == 3
         and a.size > 0
+        # Native median drops singleton axes. Zero padding would lose votes.
+        and (not zero or min(a.shape) > 1)
         and a.dtype.kind in "biu"
         and a.itemsize <= 4
         and (
@@ -141,22 +143,39 @@ def _volume(a, dask, kwargs):
 
 
 def neighborhood(operation, a, size, footprint, dask, kwargs):
-    mode = os.getenv("QIM3D_BACKEND", "original")
-    if mode == "original":
+    backend = os.getenv("QIM3D_BACKEND", "original")
+    if backend == "original":
         return NotImplemented
     origin = kwargs.get("origin", 0)
     median = operation == "median"
+    boundary = kwargs.get("mode", "reflect")
+    zero = median and type(boundary) is str and boundary == "constant"
+    cval = kwargs.get("cval", 0)
+    allowed = {"mode", "origin", "output"}
+    if zero and type(cval) in (int, float) and cval == 0:
+        allowed.add("cval")
     supported = (
         footprint is None
         and type(size) is int
         and (1 <= size <= 63 and size % 2 == 1 if median else size == 3)
-        and kwargs.keys() <= {"mode", "origin", "output"}
+        and kwargs.keys() <= allowed
         and type(origin) is int
         and origin == 0
-        and _volume(a, dask, kwargs)
+        and _volume(a, dask, kwargs, zero=zero)
     )
-    args = (size // 2,) if supported and median else ()
-    return _dispatch(mode, operation, supported, a, *args, out=kwargs.get("output"))
+    out = kwargs.get("output")
+    if supported and median:
+        # Select the qim3d boundary explicitly across binding defaults.
+        return _dispatch(
+            backend,
+            operation,
+            supported,
+            a,
+            size // 2,
+            out=out,
+            mode="zero" if zero else "reflect",
+        )
+    return _dispatch(backend, operation, supported, a, out=out)
 
 
 def _triple(value):

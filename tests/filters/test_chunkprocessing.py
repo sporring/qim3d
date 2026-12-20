@@ -277,8 +277,16 @@ def test_gaussian_options(fallback, volume):
     np.testing.assert_array_equal(
         filters.gaussian(mask, 1), ndimage.gaussian_filter(mask, 1)
     )
-    thin = volume[:1, :1, :]
-    np.testing.assert_array_equal(
-        filters.median(thin, 3, mode="constant"),
-        ndimage.median_filter(thin, 3, mode="constant"),
-    )
+
+
+def test_median_constant_fallback(fallback, volume):
+    for src, options in (
+        (volume[:1], {"cval": 0}),
+        (volume[:1, :1], {}),
+        (volume, {"cval": 7}),
+    ):
+        np.testing.assert_array_equal(
+            filters.median(src, 3, mode="constant", **options),
+            ndimage.median_filter(src, 3, mode="constant", **options),
+            strict=True,
+        )

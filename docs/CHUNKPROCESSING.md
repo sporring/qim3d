@@ -1,7 +1,7 @@
 # Experimental filter backend contract
 
-The generic whole-array adapter targets ChunkProcessing `34aff6c` and
-qim3d `1625ff3` plus this change on `chunkProcessingBackend`. See the
+The generic whole-array adapter targets ChunkProcessing `68f9e20` and
+qim3d `7a80fbe` plus this change on `chunkProcessingBackend`. See the
 [binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
 and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
 inventory at an earlier pin.
@@ -71,11 +71,17 @@ specified scratch. Check unsupported options before allocation.
   and their wrapper classes. Missing size and footprint raise RuntimeError
   in functions and ValueError at construction. For integer or Boolean
   volumes, use `maximum_into(lib, src, out)` and `minimum_into(lib, src, out)`
-  for centered size 3. Use `median_into(lib, src, size//2, out)` for odd
+  for centered size 3. Clipping is equivalent to repeating the edge for
+  these extrema. Use `median_into(lib, src, size//2, out, mode="reflect")` for odd
   Python integer sizes 1–63. Require no footprint and integer origin zero.
   Extrema have no scratch. Median uses size raised to the number of
   nonsingleton axes in typed scratch elements. Repeated reflected votes
-  on singleton axes do not change the odd median.
+  on singleton axes do not change the odd median. Explicit reflection
+  preserves qim3d's edges even if the binding default changes. It can
+  take longer than the standalone zero default with the same scratch.
+  For an explicit SciPy `mode="constant"` with omitted or numeric zero
+  `cval`, use `mode="zero"` only when all three axes have length > 1.
+  Otherwise keep SciPy's full count of exterior votes.
 * `gaussian(volume, sigma, dask=False, chunks="auto", **kwargs)` and
   `Gaussian` use `gaussian_zyx_into(lib, src, sigma, out, radius=radius)`
   (the explicit-handle implementation of `gaussian_into`) for integers.
@@ -83,13 +89,20 @@ specified scratch. Check unsupported options before allocation.
   nonnegative sigma, truncate 4 and optional explicit integer radii.
   Skip axes at sigma ≤ 1e-15, preserve fresh output for identity and
   store the original dtype after each active Z, Y, X pass. Default
-  radius is floor(4 × sigma + 0.5). Require exact integer parity,
-  including singleton and rounding fixtures. Scratch is at most two
+  radius is floor(4 × sigma + 0.5). Use the reflected ZYX kernel with
+  Float64 fused multiply-add at every radius. Check native fixtures
+  exactly, preferring their `fused` values. For comparisons with SciPy
+  allow one intensity level per active filtering pass, zero relative
+  tolerance. A normalized smoothing pass does not amplify existing
+  error, but truncation can introduce another one-level difference.
+  This is a test budget for integer Gaussian only. Preserve exact
+  identities, boundaries, masks and rank statistics. A downstream
+  threshold can change a decision near its cutoff. Scratch is at most two
   XY planes plus taps. The numerical evidence is specific to the
   [tested build](CHUNKPROCESSING_RESULTS.md).
 
 All four spatial filters require nonempty 3D inputs, Dask off, default
-axes and half-sample reflection. Allow `output=None` or a writable,
+axes and half-sample reflection by default. Allow `output=None` or a writable,
 disjoint ndarray with the same shape, dtype and storage constraints.
 Return it by identity. Fall back in auto for aliases, other modes,
 footprints, unsupported keywords, conversions and floating neighborhoods.
@@ -97,7 +110,7 @@ Keep Boolean results canonical, including logical true from noncanonical
 input bytes. No scan for exceptional values, repacking or halo copies.
 
 Verify actual native calls for every eligible dtype, source and destination
-addresses, bitwise input preservation, exact masks and integers, partial
+addresses, bitwise input preservation, the numerical rules above, partial
 failure propagation, invalid calls, strict rejection, fallback, saved
 pipeline results and classes. Test physical edges and singleton axes.
 The qim3d interface takes whole volumes only.

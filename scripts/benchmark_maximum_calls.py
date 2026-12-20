@@ -17,7 +17,7 @@ import numpy as np
 
 from qim3d import filters
 from qim3d.filters import _chunkprocessing
-from scripts.benchmark_chunkprocessing import SEED, SHAPES, SYMBOLS
+from scripts.benchmark_chunkprocessing import SEED, SHAPES, SYMBOLS, check_filter_result
 
 VOLUME = "cp_v1_maximum_volume_u16"
 
@@ -75,11 +75,13 @@ def compare_filters(original, lib):
         native = route(getattr(filters, key), name)
         symbol = SYMBOLS[name]
         with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
-            np.testing.assert_array_equal(control(), native(), strict=True)
+            error = check_filter_result(name, native(), control())
             spy.assert_called_once()
         count = 50 if name == "threshold" else 1
         times = sample([("original", control, count), ("require", native, count)])
-        np.testing.assert_array_equal(control(), native(), strict=True)
+        error = max(error, check_filter_result(name, native(), control()))
+        if error:
+            print(f"{name} maximum absolute difference {error}", file=sys.stderr)
         for backend, values in times.items():
             yield [name, backend, count, median(values[2:]), *values]
 
