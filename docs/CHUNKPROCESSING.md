@@ -1,6 +1,10 @@
 # Experimental filter backend contract
 
-Rechecked on 20 December 2026 using qim3d 1.7.0 at
+See the [coverage review](CHUNKPROCESSING_COVERAGE.md) and
+[binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for the later check
+of ChunkProcessing `63de1e4`, including the path to replacing SciPy calls.
+
+The batched maximum benchmark on 20 December 2026 used qim3d 1.7.0 at
 `5eea56b17fb852b696d84f0b35d14d87022f40a1` plus this change on
 `chunkProcessingBackend`, ChunkProcessing
 `75ed4717f80c6376bf021c97978085094ee02da0` on `main` and StackProcessing
