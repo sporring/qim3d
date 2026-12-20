@@ -2,17 +2,20 @@
 
 **For the ChunkProcessing development thread · 20 December 2026**
 
-Target qim3d 1.7.0 at `ace1b37` and ChunkProcessing `63de1e4`.
+Target qim3d 1.7.0 at `1625ff3` plus the generic filter integration and
+ChunkProcessing `34aff6c`.
 Keep StackProcessing's storage, scheduling, numerical conventions and
 existing .NET calls intact. Implement the native work in ChunkProcessing.
 qim3d will own dispatch, validation, defaults, classes, metadata, saved
 outputs, warnings, Dask and fallback. No new public qim3d arguments.
 
-The first delivery should expose existing Rust minimum, Gaussian, integer
-histogram and six-connected labeling to Python. Add a compatible integer
-Otsu estimator and bounding boxes. This unlocks a useful integration test
-from raw voxels to measured objects. The [coverage review](CHUNKPROCESSING_COVERAGE.md)
-lists the source locations, exact comparisons and remaining kernel gaps.
+The generic whole-volume Python functions now cover the first five
+filters on the [verified subsets](CHUNKPROCESSING.md). Please review
+the scalar and loader cases below before widening dispatch. Next expose
+integer histograms and six-connected labeling to Python, with compatible
+Otsu estimation and boxes. The [coverage review](CHUNKPROCESSING_COVERAGE.md)
+records the earlier inventory. The [measurements](CHUNKPROCESSING_RESULTS.md)
+show why standalone threshold should still prefer NumPy.
 The goal is to replace image-processing calls made directly by qim3d.
 Other packages can continue to use SciPy.
 
@@ -20,9 +23,9 @@ Other packages can continue to use SciPy.
 
 | Priority | Deliverable | Main gap |
 |---|---|---|
-| P0 | Installable Python extension, threshold, whole-volume extrema | Package and bind existing kernels, especially `minimum_into`. |
+| P0 | Matching wheel and scalar contracts | Detect incompatible builds at load time. Verify integer Gaussian by target and define scalar promotion. |
 | P1 | Gaussian → Otsu → strict mask → labels and boxes | Expose existing kernels, add estimator semantics and signed labels. |
-| P1 | Reflected median, footprint extrema, grayscale morphology and Sobel | Add numerical variants. Current StackProcessing defaults differ. |
+| P1 | Even median, footprint extrema, grayscale morphology and Sobel | Add numerical variants. Current StackProcessing defaults differ. |
 | P2 | Interpolation, transforms, remaining estimators, Gaussian derivatives and tensors | Match coordinates, precision, pass order and public output layout. |
 | P2 | Exact distance, peak selection, watershed and local thickness | Implement global algorithms with explicit memory bounds and passes. |
 | P3 | Blob detection, profiles, color, wider dtype and argument coverage | Close remaining image-library calls and test complete workflows. |
@@ -54,8 +57,8 @@ archives and the upstream release review. Leave qim3d's MIT license intact.
   pointers. No implicit casts, copies, packing, transposes, assembled halos,
   full-sized scratch or per-plane Python loops. Keep zero pixel scratch
   unless a bound is stated below. Reject short scratch before any write.
-* Use PyO3 or an equivalent compiled adapter. Release the GIL around suitable
-  long calls after securing owners and ruling out mutable aliases. The host
+* The ctypes adapter now releases the GIL via `CDLL`. Preserve this for
+  long calls in any future compiled adapter after securing owners. The host
   guarantees no concurrent mutation or resizing. No Python callbacks or
   nested pools. Verify interleaved calls with disjoint buffers, cancellation
   between calls, owner lifetime, allocation failures and exception cleanup.
@@ -81,42 +84,101 @@ Keep the existing Dask paths, including eager filter results, lazy
 threshold comparisons and OME pyramid behavior. Do not materialize a
 lazy array to enable native dispatch.
 
-### Preserve existing Python calls and add minimum
+### Preserve generic calls and keep specialization in ChunkProcessing
 
-The current ctypes probe takes a leading `lib`. Keep it for development.
-The installed adapter should hide that argument.
+The existing whole-array functions are the right boundary. Keep one
+Python call per operation. Resolve dtype once in the binding and enter
+one compiled specialization. Avoid a parallel dispatch table in qim3d.
+The local `_native` probe adds a leading library handle and calls the
+`gaussian_zyx_into` implementation of `gaussian_into`.
 
-```text
-threshold_u16_into(src, level, out)
-maximum_u16_into(src, out)
-minimum_u16_into(src, out)
+The M1 probe traced 61 whole-array operation and dtype combinations
+to the expected native entry with the original buffer addresses. At
+64×96×128, the generic and typed UInt16 wrappers differed by under
+0.3 µs in their median times for both maximum and threshold. Keep the
+generic API. Prioritize reducing fixed validation and call costs for
+threshold if further optimization is warranted. Retain all safety checks.
+
+```python
+threshold_into(src, level, out)
+maximum_into(src, out)
+minimum_into(src, out)
+median_into(src, radius, out, *, mode="reflect", scratch=None)
+gaussian_into(src, sigma, out, *, radius=None, scratch=None)
 ```
 
-* Preserve `threshold(lib, x, level, out=None)` behavior for UInt16 ranks
-  1–4 including empties and integer levels 0–65535. Strict greater than,
-  one-byte NumPy bool destination, direct 0/1 writes at its actual address.
-  Keep .NET inclusive comparison and byte masks. No Boolean marshalling,
-  intermediate UInt8 volume, output scan or second pass. Test equality,
-  extremes, offsets and vector tails with `threshold-u16.json`.
-* Preserve `maximum(lib, volume, 3, output=out)`. Bind `minimum_into`
-  symmetrically. Start with nonempty 3D UInt16, centered side three,
-  reflect, origin zero, one caller destination and no scratch.
-  Then expose Rust's rank 1–4 selected-axis forms as
-  `extrema_u16_into(src, kind, axes, out)`, where kind is min or max.
-  A scalar size three covers every axis unless the client limits axes.
-* Test `maximum.json`, positive constants for minimum, singleton dimensions,
-  boundary impulses and odd shapes. Verify that a full symmetric cube also matches
-  `morphology.dilate/erode`. Check the actual addresses, one native call
-  per volume and zero calls to the old plane loop. Keep the function's
-  missing-size RuntimeError and constructor's ValueError in qim3d.
+* For signed and unsigned 8/16/32-bit images, all five operations passed
+  local comparisons. Bool covers the first four, Float32/64 only threshold
+  in qim3d. Keep threshold ranks 1–4 including empties, strict greater-than,
+  and direct NumPy bool stores. Spatial calls are nonempty 3D ZYX, centered
+  and reflected. Extrema use side 3 and median uses odd sides 1–63.
+* Test input and output addresses, one native call, unchanged source,
+  offset and read-only views, vector tails, singleton axes and boundaries.
+  Retain `threshold-u16.json` and `maximum.json`. No image scratch for
+  extrema or threshold. Preserve equality at the level and the independent
+  inclusive .NET byte-mask convention.
+* **Bool storage.** Document nonzero input as true, including raw bytes
+  2 and 255. Require canonical 0/1 results in the supplied storage. Compare
+  logical values with SciPy, which can retain noncanonical bytes in extrema.
+  Test a bool view of `[2,0,255,1,1,1,1,0,0]`, both threshold levels and
+  all three neighborhood operations. No conversion pass or input scan.
+
+### Decisions requested from ChunkProcessing
+
+Examples below use NumPy 2.5.5 and SciPy 1.18.1 on macOS arm64. Keep
+different numerical conventions available to other consumers. Please
+document deliberate differences even when no new variant is planned.
+
+1. **P0 · Matching library.** Provide `load(path) -> handle | None` for the
+   complete scalar release or an equivalent wheel check. A v1 library
+   with just `cp_v1_threshold` can pass today's probe and fail later with
+   `AttributeError`. Verify all required exports once before allocating or
+   writing output. Test missing and mismatched builds as well as a matching
+   build. This lets qim3d drop its temporary use of `_TYPES` and
+   `_threshold_name`. Never classify execution errors as unavailability.
+2. **P0 · Threshold promotion.** Decide whether `threshold_into` always
+   compares at source precision. For `x = np.array([1.0], np.float32)` and
+   `level = np.float64(1 - 2**-30)`, `x > level` is true and the binding
+   returns false. With `float(level)` NumPy also returns false. Document
+   narrowing and reject unsupported promotions or offer a wider scalar
+   comparison without converting the image. Test adjacent representable
+   values, integer limits, NaNs, infinities and equality. qim3d keeps NumPy
+   scalar levels on NumPy.
+3. **P0 · Gaussian portability.** Establish the supported builds for exact
+   integer results using the acceptance cases below. Define whether
+   `gaussian_into` can handle nonfinite Float32/64 and overflowing
+   intermediates. Keep those images on SciPy in qim3d until parity can be
+   guaranteed without a preliminary scan.
+4. **P1 · Floating neighborhoods.** Consider a SciPy-compatible option on
+   `maximum_into`, `minimum_into` and `median_into` for Float32/64, or
+   document the limits of total ordering. For reflected size 3 on Float64
+   shape (1,1,3), `[1, NaN, 2]` gives maximum `[1,2,2]` in SciPy and three
+   NaNs in ChunkProcessing. On `[+0,-0,+0]` SciPy gives `[-0,+0,+0]`
+   and native gives three positive zeros. Compare NaN positions, sign bits,
+   infinities and repeated equal values along every axis on each build.
+   Preserve scratch bounds and avoid scanning the image to select a path.
+5. **P1 · Median singleton axes.** For UInt16 `[4,7,9]` of shape (1,1,3),
+   `median_into(src, 1, out, mode="zero")` gives `[4,7,7]` because it
+   ignores singleton axes. SciPy size 3 with constant zero gives `[0,0,0]`.
+   Offer explicit full 3D support via the footprint plan below. Include all
+   votes and size scratch accordingly. Test one and two singleton axes,
+   both reflected and zero boundaries. The existing reduction is valid
+   for reflected odd cubes.
+6. **P2 · Linear resize rounding.** For UInt16 `[0,1]` of shape (1,1,2),
+   `ndimage.zoom(src, (1,1,1.5), order=1)` yields `[0,1,1]` while
+   `resize_into(src, out, mode="linear")` yields `[0,0,1]`. Add the SciPy
+   conversion rule to the zoom plan below. Test positive and negative
+   half ties, saturation and endpoints without a floating image buffer.
+   Keep the existing ties-to-even convention for clients that need it.
 
 ## P1 segmentation workflow
 
 Use this unchanged public example as the first cross-project acceptance
 test. Run both backends on the same nonconstant UInt16 fixture containing
 separated objects and a late bridge. Record actual dispatch for every
-stage, including boxes. The current qim3d strict switch covers only
-Threshold and maximum.
+stage, including boxes. The strict switch now checks Gaussian, Threshold,
+maximum, minimum and median. Estimation, labels and boxes still need their
+own dispatch checks.
 
 ```python
 import numpy as np
@@ -144,42 +206,27 @@ Rust at the tested pin matched the smoothing and histogram exactly but
 returned 14030 for Otsu. Using 13775 gave exact mask and label parity.
 Check the scalar level itself even when two splits yield identical masks.
 
-**Important adapter gap** — `operations.threshold` returns a Python float.
-The current native Threshold branch requires an exact Python int. For a
-finite, integral Python float in [0, 65535] and UInt16 input, qim3d can
-pass its integer value privately after verifying NumPy equality semantics.
-Keep the stored parameter unchanged. Test `level=0.0`, equality, 65535.0,
-fractional values, NumPy scalars, NaN and infinities. Leave unsupported
-comparisons on NumPy. No volume cast. Benchmark this step separately since
-standalone NumPy threshold has often been faster.
+**Resolved in qim3d** — The estimator returns a Python float. For
+in-range integral Python floats on integer arrays qim3d passes a private
+integer level while preserving the original parameter. The estimator
+itself remains separate. Test 0.0, equality at 13775.0 and 65535.0.
 
 ### Gaussian smoothing
 
-```text
-gaussian_zyx_plan(dtype, sigma_zyx, radius_zyx) -> plan
-gaussian_zyx_into(src, sigma_zyx, radius_zyx, out, work)
-```
+Preserve the delivered `gaussian_into` interface above, scalar or ZYX
+sigma, explicit nonnegative radius, default floor(4σ + 0.5), order zero,
+half-sample reflection and matching output. qim3d maps sigma ≤ 1e-15
+to zero for eligible nonnegative sigmas. A fully skipped call still
+writes the destination. Preserve zero-radius active passes.
 
-Bind `Gaussian::new(sigma, Some(radius), GaussianMode::ZyxReflect)`,
-`workspace_len`, `apply_u16` and `apply_f32`. Require nonempty 3D
-UInt16 or Float32, order zero, three active finite sigmas greater than
-1e-15, nonnegative integer radii, half-sample reflection and matching
-output. qim3d resolves scalar/sequence arguments, array-axis order and
-default radius `floor(truncate*sigma + 0.5)` with truncate 4. Explicit
-radius overrides truncate. Initially leave skipped or reordered axes,
-other boundary modes, derivative orders, aliases and conversions on SciPy.
-
-The newer upstream draft for zero-sigma identity would help with skipped
-axes. Expose effective radii and workspace per active plan when available.
-Preserve SciPy's tiny-sigma cutoff in the Python adapter. For an all-skipped
-call the reference still fills a supplied output or returns a fresh array.
-Do not forward the input object. Test sigma 0 and 1e-15 explicitly.
-
-With three active axes, the full-volume call needs two XY planes of typed
-scratch and O(sum of tap lengths) immutable plan storage. Reuse plans.
-Store output dtype after **each** Z, Y, X pass. Match Float64 coefficients
-and accumulation, and UInt16 truncation per pass. Keep XYZ zero-exterior
-round-to-even behavior available separately.
+Allow at most two typed XY scratch planes for three active axes, one for
+two axes and none otherwise, plus O(sum of tap lengths) plan storage.
+Round to output dtype after **each** Z, Y, X pass, including truncation
+toward zero on signed images. Keep XYZ zero-exterior behavior separate.
+The M1 reference uses a mixture of fused and separately rounded products
+at radius 10 and above. Verify the coefficient and accumulation policy per
+CPU, math library and SciPy build. Repeat singleton tests on all six integer
+types with signed extremes and sigma 0.01 through 5 in steps of 0.01.
 
 **Acceptance** — Compare intermediate planes and complete results using
 `gaussian-3d.json`, `gaussian-singletons.json`, wide kernels, anisotropic
@@ -254,14 +301,13 @@ a size tuple or Boolean footprint for median. Begin with sides **2 and 3**.
 For width n, sample offsets `j - floor(n/2) - origin` for j in [0,n).
 Select sorted index floor(active_count/2), including even counts. Preserve
 repeated edge votes. One typed scratch sample per active footprint entry
-per worker plus bounded row metadata. The existing `filters::median_into`
-and C plane bindings implement odd cubes with zero exterior. Reuse that
-path only for matching constant zero requests. The C radius limit 31
-is a binding limit. Float total ordering is a different contract from
-SciPy special-value behavior.
+per worker plus bounded row metadata. The current whole-volume binding
+covers odd cubes up to radius 31 on nonsingleton axes. Preserve that
+fast path where equivalent. Even sizes and arbitrary footprints remain
+open.
 
 For grayscale operations support erosion, dilation, opening, closing,
-white and black top hats. Add Boolean extrema for `make_hollow`, then
+white and black top hats. Reuse Boolean extrema where `make_hollow` matches. Add
 asymmetric footprints, even widths, origins and additional modes. Match
 SciPy's dilation reversal and even-origin shift. Propagate both pass
 supports and apply physical boundaries at each stage. Use bounded rolling
@@ -433,8 +479,8 @@ local_thickness_into(mask, scale, region_mask, out, work)
 For full compatibility also inventory the remaining accepted SciPy
 keywords, modes, dtype conversions, 2D and 4D use, legal aliasing, metadata,
 strided arrays and unusual inputs against each supported dependency build.
-Expand one proven combination at a time. A future whole-volume
-`correlate_f32_into(src, weights, out)` can reuse `convolve_into` with odd
+Expand one proven combination at a time. The existing whole-volume
+`correlate_into(src, weights, out)` is a private benchmark control with odd
 Float32 taps in supplied order, zero exterior and no pixel scratch. Verify
 [10,20,30] with taps [1,2,3] gives [80,140,80]. There is no current
 public general convolution, FFT or registration requirement in qim3d.

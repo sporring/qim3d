@@ -4,6 +4,7 @@ import json
 import os
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -85,7 +86,10 @@ def test_maximum_borrows_volume(native, shape):
             lib, "cp_v1_maximum_volume_u16", wraps=lib.cp_v1_maximum_volume_u16
         ) as batch,
         patch.object(
-            lib, "cp_v1_maximum_u16", side_effect=AssertionError("per-plane call")
+            lib,
+            "cp_v1_maximum_u16",
+            create=True,
+            side_effect=AssertionError("per-plane call"),
         ),
     ):
         assert filters.maximum(a, 3, mode="reflect", origin=0, output=out) is out
@@ -106,6 +110,14 @@ def test_shared_fixtures(native):
     np.testing.assert_array_equal(
         filters.Threshold(case["threshold"])(a), expected, strict=True
     )
+    for case in json.loads((fixtures / "gaussian-singletons.json").read_text()):
+        for value, expected in zip((1, 7, 255, 65535), case["expected"], strict=True):
+            voxel = np.full((1, 1, 1), value, dtype=np.uint16)
+            out = filters.gaussian(voxel, case["sigma"])
+            assert out.item() == expected
+            np.testing.assert_array_equal(
+                out, ndimage.gaussian_filter(voxel, case["sigma"]), strict=True
+            )
     for case in json.loads((fixtures / "maximum.json").read_text()):
         shape = case["shape_zyx"]
         if "input" in case:
@@ -155,6 +167,9 @@ def test_no_extra_pixel_buffer(native):
         (filters.Threshold(1), a.size),
         (filters.Maximum(3), a.nbytes),
         (filters.Maximum(3, output=dst), 0),
+        (filters.Minimum(3), a.nbytes),
+        (filters.Median(3, output=dst), 0),
+        (filters.Gaussian(1, output=dst), 2 * a[0].nbytes),
     ):
         call(a)
         tracing = tracemalloc.is_tracing()
@@ -170,3 +185,157 @@ def test_no_extra_pixel_buffer(native):
                 tracemalloc.stop()
         assert result.shape == a.shape
         assert peak < payload + 65536
+
+
+@pytest.mark.parametrize(
+    "dtype,kind",
+    [
+        ("u1", "u8"),
+        ("u2", "u16"),
+        ("u4", "u32"),
+        ("i1", "i8"),
+        ("i2", "i16"),
+        ("i4", "i32"),
+        ("?", "mask"),
+    ],
+)
+def test_generic_integer_dispatch(native, dtype, kind):
+    _, lib = native
+    t = np.dtype(dtype)
+    rng = np.random.default_rng(42)
+    limits = (0, 1) if t.kind == "b" else (np.iinfo(t).min, np.iinfo(t).max)
+    a = rng.integers(*limits, size=(5, 7, 9), dtype=t, endpoint=True)
+    a.flat[:3] = [*limits, 0]
+    before = a.copy()
+    a.flags.writeable = False
+    level = False if kind == "mask" else 0.0
+    threshold = filters.Threshold(level)
+    symbol = (
+        "cp_v1_threshold"
+        if kind == "u16"
+        else "cp_v1_threshold_array_" + ("u8" if kind == "mask" else kind)
+    )
+    with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+        mask = threshold(a)
+        spy.assert_called_once_with(
+            a.ctypes.data, a.size, 0, 0, mask.ctypes.data, a.size
+        )
+    assert threshold.threshold is level
+    np.testing.assert_array_equal(mask.view("u1"), (a > level).astype("u1"))
+    for bound in limits:
+        np.testing.assert_array_equal(
+            filters.Threshold(bound)(a), a > bound, strict=True
+        )
+    for op, param in [
+        ("maximum", 3),
+        ("minimum", 3),
+        ("median", 5),
+        ("gaussian", 1.25),
+    ]:
+        if op == "gaussian" and kind == "mask":
+            continue
+        name = f"cp_v1_{op}_volume_{kind}"
+        expected = getattr(ndimage, op + "_filter")(a, param)
+        out = np.empty_like(a)
+        with patch.object(lib, name, wraps=getattr(lib, name)) as spy:
+            assert getattr(filters, op)(a, param, output=out) is out
+            spy.assert_called_once()
+            args = spy.call_args.args
+            assert args[:5] == (*a.shape, a.ctypes.data, a.size)
+            pos = 7 if op in ("gaussian", "median") else 5
+            assert args[pos : pos + 2] == (out.ctypes.data, out.size)
+        np.testing.assert_array_equal(out, expected, strict=True)
+        np.testing.assert_array_equal(
+            getattr(filters, op.title())(param)(a), expected, strict=True
+        )
+    np.testing.assert_array_equal(a, before, strict=True)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_floating_threshold(native, dtype):
+    a = np.array([-np.inf, -1.0, -0.0, 0.0, 1.0, np.inf, np.nan], dtype=dtype)
+    _, lib = native
+    name = f"cp_v1_threshold_array_f{a.itemsize * 8}"
+    for level in (-1, 0.0, 1.0 - 2**-30):
+        with patch.object(lib, name, wraps=getattr(lib, name)) as spy:
+            result = filters.Threshold(level)(a)
+            spy.assert_called_once_with(
+                a.ctypes.data, a.size, level, 0, result.ctypes.data, a.size
+            )
+        np.testing.assert_array_equal(result, a > level, strict=True)
+        np.testing.assert_array_equal(result.view("u1"), (a > level).astype("u1"))
+
+
+@pytest.mark.parametrize(
+    "sigma,radius",
+    [
+        (0, None),
+        (1e-15, None),
+        (2.5, None),
+        ((0.0, 1.5, 2.0), (3, 0, 2)),
+        ((1.0, 0.0, 1.0), 1),
+    ],
+)
+def test_gaussian_rounding_and_identity(native, sigma, radius):
+    for shape in [(1, 1, 1), (3, 1, 5), (2, 5, 129)]:
+        a = np.full(shape, 7, np.uint16)
+        a.flat[1:4] = 65535
+        expected = ndimage.gaussian_filter(a, sigma, radius=radius)
+        result = filters.gaussian(a, sigma, radius=radius, order=0, mode="reflect")
+        assert not np.shares_memory(a, result)
+        np.testing.assert_array_equal(result, expected, strict=True)
+
+
+def test_bool_and_integer_pipeline(native):
+    a = np.arange(105, dtype=np.int16).reshape(3, 5, 7) - 50
+    pipeline = filters.Pipeline(
+        filters.Gaussian(1),
+        filters.Threshold(0.0, save_output=True),
+        filters.Minimum(3),
+        filters.Median(3),
+    )
+    result = pipeline(a)
+    mask = ndimage.gaussian_filter(a, 1) > 0
+    np.testing.assert_array_equal(pipeline.saved_outputs[0], mask, strict=True)
+    np.testing.assert_array_equal(
+        result, ndimage.median_filter(ndimage.minimum_filter(mask, 3), 3), strict=True
+    )
+
+
+def test_noncanonical_mask(native):
+    raw = np.array([2, 0, 255, 1, 1, 1, 1, 0, 0], dtype=np.uint8)
+    a = raw.reshape(1, 1, -1).view(bool)
+    before = raw.copy()
+    for level in (False, True):
+        result = filters.Threshold(level)(a)
+        np.testing.assert_array_equal(result.view("u1"), (a > level).astype("u1"))
+    for name in ("maximum", "minimum", "median"):
+        expected = getattr(ndimage, name + "_filter")(a, 3)
+        result = getattr(filters, name)(a, 3)
+        np.testing.assert_array_equal(result.view("u1"), expected.astype("u1"))
+    np.testing.assert_array_equal(raw, before)
+
+
+def test_integral_float_level(native):
+    a = np.array([0, 13774, 13775, 13776, 65535], dtype=np.uint16)
+    for level in (0.0, 13775.0, 65535.0):
+        op = filters.Threshold(level)
+        np.testing.assert_array_equal(op(a), a > level, strict=True)
+        assert op.threshold is level
+
+
+def test_incomplete_v1_library(native, monkeypatch, tmp_path):
+    adapter, _ = native
+
+    monkeypatch.setattr(
+        adapter, "load", lambda path: SimpleNamespace(cp_v1_threshold=object())
+    )
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", str(tmp_path / "old-library"))
+    a = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
+    out = np.zeros_like(a)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        filters.minimum(a, 3, output=out)
+    assert not out.any()
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    assert filters.minimum(a, 3, output=out) is out
+    np.testing.assert_array_equal(out, ndimage.minimum_filter(a, 3), strict=True)

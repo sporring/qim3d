@@ -1,16 +1,16 @@
 # Can ChunkProcessing handle qim3d's image processing?
 
-**Recommendation** — Make ChunkProcessing the preferred implementation for
-proven operations in stages. Start with a continuous path from a UInt16
-volume through Gaussian smoothing, integer Otsu estimation, a strict Boolean
-mask and six-connected labels. Add minimum next to maximum as the smallest
-independent binding change. Keep the existing default during validation.
-Measure coverage by the image-processing operations qim3d dispatches to
-ChunkProcessing. Other packages can continue to install and use SciPy.
+**Update for ChunkProcessing `34aff6c`.** The [current integration](CHUNKPROCESSING.md)
+uses generic whole-volume Python functions for threshold, extrema,
+median and Gaussian on verified subsets. The binding releases the GIL.
+See [new measurements](CHUNKPROCESSING_RESULTS.md) and the
+[handover](CHUNKPROCESSING_REQUIREMENTS.md) for the next steps.
 
-The [binding and kernel requests](CHUNKPROCESSING_REQUIREMENTS.md) are ready
-to send to the ChunkProcessing project. This review records the evidence
-behind them. No dispatch or dependency changes accompany it.
+The inventory and probes below describe the **earlier `63de1e4` snapshot**.
+The next workflow target remains a UInt16 volume through Gaussian smoothing,
+integer Otsu estimation, a strict Boolean mask and six-connected labels.
+Keep the existing default during validation. Measure coverage by the
+image-processing operations qim3d dispatches to ChunkProcessing.
 
 ## Snapshot and checks
 
@@ -87,8 +87,9 @@ a grayscale warning in the pinned reference.
 On the [proposed segmentation fixture](CHUNKPROCESSING_REQUIREMENTS.md#p1-segmentation-workflow),
 the Rust ZYX Gaussian matched all 5,083 samples from qim3d. The UInt16
 histogram matched all 65,536 NumPy counts. Rust Otsu on keys 0…65535
-returned 14030, while qim3d returned the Python float 13775.0. Strict
-native Threshold raised NotImplementedError for that float. Supplying
+returned 14030, while qim3d returned the Python float 13775.0. At this pin,
+strict native Threshold raised NotImplementedError for that float. The
+new integration accepts exactly integral, in-range Python floats. Supplying
 the exact integer 13775 to the Rust strict comparison produced the same
 mask as qim3d. All six-connected Rust IDs then matched SciPy. Box
 expectations came from `ndimage.find_objects`. This checked the kernels
@@ -147,8 +148,8 @@ of the first Python binding milestone.
 
 1. **One workflow with no reference computation.** Add a test that records
    the actual native entry for every stage of the workflow above and fails
-   on any reference computation. Current `require` covers only Threshold and
-   maximum. A green run through other functions proves nothing about their
+   on any reference computation. The updated `require` checks Threshold, extrema,
+   median and Gaussian. A green run through other functions proves nothing about their
    backend. Compare labels, sizes and boxes to the original end to end.
 2. **All covered public operations.** Expand by tested combination of
    rank, dtype, layout, parameters, output and execution mode. Keep the

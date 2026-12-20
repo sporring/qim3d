@@ -17,13 +17,31 @@ def _load(path):
         from bindings.python import _native
     except ImportError:
         return None, None
-    return _native, _native.load(path)
+    lib = _native.load(path)
+    # Older v1 libraries may load successfully but lack the scalar exports.
+    # Check the matching set once. The binding selects the kernel at call time.
+    if lib is None or not all(
+        hasattr(_native, name)
+        for name in ("threshold_into", "_TYPES", "_threshold_name")
+    ):
+        return None, None
+    for kind in _native._TYPES.values():
+        for op in ("maximum", "minimum", "median", "gaussian"):
+            if kind == "mask" and op == "gaussian":
+                continue
+            if not hasattr(lib, f"cp_v1_{op}_volume_{kind}"):
+                return None, None
+        if kind != "mask" and not hasattr(
+            lib, "cp_v1_" + _native._threshold_name(kind)
+        ):
+            return None, None
+    return _native, lib
 
 
 def _dense(a):
     return (
         type(a) is np.ndarray
-        and a.dtype == np.uint16
+        and a.dtype.isnative
         and a.dtype.metadata is None
         and a.flags.aligned
         and a.flags.c_contiguous
@@ -31,10 +49,9 @@ def _dense(a):
     )
 
 
-def _dispatch(mode, operation, supported, *args, **kwargs):
+def _dispatch(mode, operation, supported, src, *args, out=None, **kwargs):
     if mode not in ("auto", "require"):
         raise ValueError("QIM3D_BACKEND must be original, auto or require")
-
     if supported:
         adapter, lib = _load(os.getenv("CHUNKPROCESSING_LIB"))
         if lib is None:
@@ -43,14 +60,16 @@ def _dispatch(mode, operation, supported, *args, **kwargs):
             _logger.debug("%s fallback: ChunkProcessing unavailable", operation)
             return NotImplemented
 
-        # Older ABI v1 adapters expose maximum() but run a Python plane loop.
-        # The batched wrapper checks the library symbol before allocating.
-        if operation == "maximum" and not hasattr(adapter, "maximum_u16_into"):
-            result = NotImplemented
-        else:
-            # A native exception can mean a partial write and must escape.
-            result = getattr(adapter, operation)(lib, *args, **kwargs)
-        if result is not NotImplemented:
+        name = "gaussian_zyx" if operation == "gaussian" else operation
+        call = getattr(adapter, name + "_into", None)
+        if call is not None:
+            if out is None:
+                dtype = np.bool_ if operation == "threshold" else src.dtype
+                out = np.empty(src.shape, dtype=dtype)
+            # Errors can indicate a partial write. Never retry a native call.
+            result = call(lib, src, *args, out, **kwargs)
+            if result is not out:
+                raise RuntimeError("ChunkProcessing returned an unexpected destination")
             _logger.debug("%s executed by ChunkProcessing", operation)
             return result
 
@@ -62,44 +81,118 @@ def _dispatch(mode, operation, supported, *args, **kwargs):
     return NotImplemented
 
 
+def _threshold_level(dtype, level):
+    if dtype.kind == "b":
+        if type(level) in (bool, int) and level in (0, 1):
+            return level
+    elif dtype.kind in "iu" and dtype.itemsize <= 4:
+        # Integer histogram estimators return Python floats. Keep the public
+        # parameter intact and convert only an exactly integral level.
+        if type(level) is float and level.is_integer():
+            level = int(level)
+        if type(level) is int:
+            limits = np.iinfo(dtype)
+            if limits.min <= level <= limits.max:
+                return level
+    elif dtype in (np.float32, np.float64):
+        # A NumPy scalar can promote the comparison beyond the image precision.
+        limits = np.finfo(dtype)
+        if type(level) is float and abs(level) <= float(limits.max):
+            return level
+        if type(level) is int and abs(level) <= 2 ** (limits.nmant + 1):
+            return level
+    return None
+
+
 def threshold(a, level):
     mode = os.getenv("QIM3D_BACKEND", "original")
     if mode == "original":
         return NotImplemented
-    supported = (
-        type(level) is int and 0 <= level <= 65535 and _dense(a) and 1 <= a.ndim <= 4
-    )
-    return _dispatch(mode, "threshold", supported, a, level)
+    if _dense(a) and 1 <= a.ndim <= 4:
+        level = _threshold_level(a.dtype, level)
+    else:
+        level = None
+    return _dispatch(mode, "threshold", level is not None, a, level)
 
 
-def maximum(a, size, footprint, dask, kwargs):
-    mode = os.getenv("QIM3D_BACKEND", "original")
-    if mode == "original":
-        return NotImplemented
+def _volume(a, dask, kwargs):
     boundary = kwargs.get("mode", "reflect")
-    origin = kwargs.get("origin", 0)
     out = kwargs.get("output")
-    supported = (
+    return (
         dask is False
-        and footprint is None
-        and type(size) is int
-        and size == 3
-        and kwargs.keys() <= {"mode", "origin", "output"}
         and type(boundary) is str
         and boundary == "reflect"
-        and type(origin) is int
-        and origin == 0
         and _dense(a)
         and a.ndim == 3
         and a.size > 0
+        and a.dtype.kind in "biu"
+        and a.itemsize <= 4
         and (
             out is None
             or (
                 _dense(out)
+                and out.dtype == a.dtype
                 and out.shape == a.shape
                 and out.flags.writeable
                 and not np.shares_memory(a, out)
             )
         )
     )
-    return _dispatch(mode, "maximum", supported, a, size, output=out)
+
+
+def neighborhood(operation, a, size, footprint, dask, kwargs):
+    mode = os.getenv("QIM3D_BACKEND", "original")
+    if mode == "original":
+        return NotImplemented
+    origin = kwargs.get("origin", 0)
+    median = operation == "median"
+    supported = (
+        footprint is None
+        and type(size) is int
+        and (1 <= size <= 63 and size % 2 == 1 if median else size == 3)
+        and kwargs.keys() <= {"mode", "origin", "output"}
+        and type(origin) is int
+        and origin == 0
+        and _volume(a, dask, kwargs)
+    )
+    args = (size // 2,) if supported and median else ()
+    return _dispatch(mode, operation, supported, a, *args, out=kwargs.get("output"))
+
+
+def _triple(value):
+    return value if type(value) in (list, tuple) else (value,) * 3
+
+
+def gaussian(a, sigma, dask, kwargs):
+    mode = os.getenv("QIM3D_BACKEND", "original")
+    if mode == "original":
+        return NotImplemented
+    order = kwargs.get("order", 0)
+    truncate = kwargs.get("truncate", 4.0)
+    radius = kwargs.get("radius")
+    sigmas = _triple(sigma)
+    supported = (
+        kwargs.keys() <= {"mode", "output", "order", "truncate", "radius"}
+        and type(order) is int
+        and order == 0
+        and type(truncate) in (int, float)
+        and truncate == 4
+        and _volume(a, dask, kwargs)
+        and a.dtype.kind != "b"
+        and len(sigmas) == 3
+        # Leave room for both sides of the default 4*sigma kernel in a signed index.
+        and all(type(s) in (int, float) and 0 <= s < 2**60 for s in sigmas)
+        and (
+            radius is None
+            or (
+                len(_triple(radius)) == 3
+                and all(type(r) is int and 0 <= r < 2**63 for r in _triple(radius))
+            )
+        )
+    )
+    if supported:
+        # SciPy omits axes below this cutoff. Rust skips exactly zero.
+        sigma = tuple(s if s > 1e-15 else 0 for s in sigmas)
+    return _dispatch(
+        mode, "gaussian", supported, a, sigma, out=kwargs.get("output"), radius=radius
+    )

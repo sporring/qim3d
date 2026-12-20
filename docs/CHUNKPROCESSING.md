@@ -1,21 +1,19 @@
 # Experimental filter backend contract
 
-See the [coverage review](CHUNKPROCESSING_COVERAGE.md) and
-[binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for the later check
-of ChunkProcessing `63de1e4`, including the path to replacing SciPy calls.
+The generic whole-array adapter targets ChunkProcessing `34aff6c` and
+qim3d `1625ff3` plus this change on `chunkProcessingBackend`. See the
+[binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
+and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
+inventory at an earlier pin.
 
-The batched maximum benchmark on 20 December 2026 used qim3d 1.7.0 at
-`5eea56b17fb852b696d84f0b35d14d87022f40a1` plus this change on
-`chunkProcessingBackend`, ChunkProcessing
-`75ed4717f80c6376bf021c97978085094ee02da0` on `main` and StackProcessing
-`597b5a66010c9bdd5abf0784d4d67d7f027ea151` on `chunkProcessingBackend`.
-Use the Python adapter and library from the same pin. ABI v1 alone
-does not identify the batched bindings.
+Use the adapter and library from the same pin. ABI v1 alone does not
+identify the scalar bindings. Earlier benchmarks refer to older releases.
 
 ## Selection and failure policy
 
 Keep [the existing entry points](../qim3d/filters/_common_filter_methods.py).
-Only Threshold and maximum (including Maximum) participate. Read
+Threshold, maximum, minimum, median and Gaussian participate, including
+their function and class entry points. Read
 `QIM3D_BACKEND` at call time. No public backend argument, package dependency,
 filter state or pipeline change. Like StackProcessing's KernelBackend, decide
 before handing off storage and provide a strict comparison mode.
@@ -29,107 +27,95 @@ before handing off storage and provide a strict comparison mode.
 An unknown mode raises ValueError. Existing size/footprint validation comes
 first. Keep debug logging for native hits and auto fallback reasons. Load
 `bindings.python._native` from the developer's Python path only on demand,
-calling `load(CHUNKPROCESSING_LIB)` once per configured path. A plane-only
-adapter or library is unsupported for maximum. Adapter `NotImplemented` is a preflight
-decline only. Propagate allocation, validation and execution exceptions,
+calling `load(CHUNKPROCESSING_LIB)` once per configured path. Require a matching generic
+scalar release. Treat older adapters and incomplete libraries as unavailable
+before allocating a result. Propagate allocation, validation and execution exceptions,
 including native status errors. A failed operation may have written part of
 a supplied output. Discard it. Never retry. Verify actual ABI entry in tests
 and benchmarks, since even a successful numerical comparison can hide fallback.
 
 ## Operation contracts
 
-Borrow exact NumPy ndarrays in native-endian, aligned, C-contiguous UInt16
+Borrow exact NumPy ndarrays in native-endian, aligned, C-contiguous
 storage. Accept read-only inputs. Preserve logical shape including singleton
 axes. Exclude negative strides, subclasses (including memmap), swapped bytes,
 unaligned data, strided slices, transposes and F-only arrays. Keep dtype
 metadata on the reference path. A post-integration probe showed that
 SciPy 1.18.1 drops custom UInt16 dtype metadata on a new maximum result
-while the adapter's empty_like retains it. This narrows the plain-array
+while an allocation using the source dtype retains it. This narrows the plain-array
 subset to preserve observable behavior. A positive offset
 into valid contiguous storage is fine. Never coerce, transpose or repack.
 The caller guarantees valid backing storage, no concurrent mutation and
 exclusive output access for the synchronous call. Retain owners until return.
 Rust receives active lengths and keeps no pointers. No internal worker pool.
 
-### Threshold
+### Whole-array selection
 
-`Threshold(threshold: float, *args, **kwargs)(input)` uses
-`input > self.threshold`. Preserve the parameter verbatim, class attributes
-and the original comparison for every decline, including array broadcasting,
-fractional values, NumPy scalars, bool and out-of-range levels. The native
-subset is a Python int in [0,65535] and rank 1–4, including empty spans.
-Call `threshold(lib, input, level)`. One `cp_v1_threshold` with inclusive flag
-0 writes exactly N canonical bytes (0 or 1) into the new NumPy bool result.
-No halo, scratch image, UInt8 intermediate or cast. StackProcessing uses
-inclusive comparison and byte masks. Statistical `operations.threshold`
-is independent. Dask array comparison stays lazy.
+The supported integer types are signed and unsigned 8, 16 and 32 bit.
+ChunkProcessing selects each compiled specialization. Use the private
+explicit-handle equivalents of its generic Python functions below.
+The source stays borrowed. Allocate only the final destination and the
+specified scratch. Check unsupported options before allocation.
 
-### Neighborhood maximum
+* `Threshold(threshold)(input)` uses `threshold_into(lib, src, level, out)`
+  for ranks 1–4 including empties. Integer arrays accept in-range Python
+  ints and exactly integral Python floats, including scalar Otsu results.
+  Convert only the latter scalar privately. Bool accepts bool and 0/1.
+  Float32/64 accept finite in-range Python float levels and small Python
+  ints exactly representable in the source precision. Leave NumPy scalars,
+  broadcasting and unverified promotions on NumPy. Preserve the stored
+  parameter, strict greater-than and direct canonical NumPy bool output.
+  StackProcessing retains inclusive byte masks. No scratch.
+* `maximum`, `minimum` and `median` retain
+  `(volume, size=None, footprint=None, dask=False, chunks="auto", **kwargs)`
+  and their wrapper classes. Missing size and footprint raise RuntimeError
+  in functions and ValueError at construction. For integer or Boolean
+  volumes, use `maximum_into(lib, src, out)` and `minimum_into(lib, src, out)`
+  for centered size 3. Use `median_into(lib, src, size//2, out)` for odd
+  Python integer sizes 1–63. Require no footprint and integer origin zero.
+  Extrema have no scratch. Median uses size raised to the number of
+  nonsingleton axes in typed scratch elements. Repeated reflected votes
+  on singleton axes do not change the odd median.
+* `gaussian(volume, sigma, dask=False, chunks="auto", **kwargs)` and
+  `Gaussian` use `gaussian_zyx_into(lib, src, sigma, out, radius=radius)`
+  (the explicit-handle implementation of `gaussian_into`) for integers.
+  Accept Python numeric scalars or ZYX triples, order zero, finite
+  nonnegative sigma, truncate 4 and optional explicit integer radii.
+  Skip axes at sigma ≤ 1e-15, preserve fresh output for identity and
+  store the original dtype after each active Z, Y, X pass. Default
+  radius is floor(4 × sigma + 0.5). Require exact integer parity,
+  including singleton and rounding fixtures. Scratch is at most two
+  XY planes plus taps. The numerical evidence is specific to the
+  [tested build](CHUNKPROCESSING_RESULTS.md).
 
-`maximum(volume, size=None, footprint=None, dask=False, chunks="auto", **kwargs)`
-delegates to `scipy.ndimage.maximum_filter(volume, size, footprint, **kwargs)`
-on the eager path. `Maximum(size=None, footprint=None, *args, **kwargs)(input)`
-already calls maximum. Missing size and footprint raise RuntimeError in the
-function and ValueError at construction.
+All four spatial filters require nonempty 3D inputs, Dask off, default
+axes and half-sample reflection. Allow `output=None` or a writable,
+disjoint ndarray with the same shape, dtype and storage constraints.
+Return it by identity. Fall back in auto for aliases, other modes,
+footprints, unsupported keywords, conversions and floating neighborhoods.
+Keep Boolean results canonical, including logical true from noncanonical
+input bytes. No scan for exceptional values, repacking or halo copies.
 
-Call `maximum(lib, volume, 3, output=output)` for nonempty rank 3, Python
-int 3, no footprint, Dask off, only optional `mode="reflect"`, integer
-`origin=0` and `output` (None or a matching, writable, disjoint array under
-the same storage rules). Reject unsupported options before allocation. Send
-other modes, axes, cval, output dtypes, aliases including partial overlap,
-incompatible arrays and invalid kwargs to SciPy in auto mode. Preserve its
-warnings, errors and output identity. Input remains immutable except for
-explicit aliasing handled by the original implementation.
+Verify actual native calls for every eligible dtype, source and destination
+addresses, bitwise input preservation, exact masks and integers, partial
+failure propagation, invalid calls, strict rejection, fallback, saved
+pipeline results and classes. Test physical edges and singleton axes.
+The qim3d interface takes whole volumes only.
 
-Exact centered 3×3×3 maximum over ZYX. Half-sample reflection repeats the
-edge at radius one so clipping gives the same maximum, including length-one
-axes. Internal planes read real neighbors. Keep the existing adapter
-call. Its `maximum_u16_into(lib, src, out)` must issue exactly one
-`cp_v1_maximum_volume_u16(Z, Y, X, src_address, N, dst_address, N)`.
-Require the actual input and final output addresses, element counts and
-no calls to the old plane kernel. Rust validates the complete spans
-before writing. Extra pixel storage is 2N bytes for a fresh result and
-zero for a supplied destination. No assembled halo or image-sized scratch.
+### Private correlation benchmark
 
-The qim3d integration targets complete NumPy volumes only. ChunkProcessing
-owns any internal partitioning. Keep streaming interfaces and their tests
-in ChunkProcessing.
-
-Test the function, class and repeated pipeline, disjoint destination
-guards, plane-only fallback and strict rejection. Propagate native failures
-after partial writes. Measure warm Python dispatch with a preallocated output
-and a same-signature native no-op. Time the real computation separately
-and verify entire outputs before accepting timings.
-
-### Gaussian and convolution investigation
-
-`gaussian(volume, sigma, dask=False, chunks="auto", **kwargs)` and
-`Gaussian(sigma, *args, **kwargs)(input)` stay on
-`ndimage.gaussian_filter(volume, sigma, **kwargs)` or dask-image.
-No Python Gaussian binding at this pin. Proposed
-`gaussian_zyx_into(src, sigma, radius, out, workspace)` uses ZYX reflect,
-two XY planes of scratch, same-type UInt16 or Float32 output, double taps
-and accumulation with output precision after each axis. See the
-[requirements](CHUNKPROCESSING_REQUIREMENTS.md) for exclusions and tests.
-
-No matching fixed 3D filter in qim3d. Benchmark only
-`convolve_plane_into(lib, depth, z, window, weights, out)` against
+Measure `correlate_into(lib, src, weights, out)` against
 `ndimage.correlate(src, weights, mode="constant", cval=0, output=dst)`.
-Use finite C-order Float32 ZYX input and asymmetric 3³ taps with bounded
-sums. Supply ascending clipped (index, YX view) pairs and a disjoint
-writable output plane. One call per plane, 4N output bytes, bounded
-descriptors, no pixel scratch. Preserve orientation. Require identity and
-propagate all failures. For normalized signed taps and inputs in [-1,1],
-use the upstream Float32 bound |error| ≤ 1e-6 + 1e-6 |Float64 reference|
-to allow accumulation rounding and cancellation near zero. Use the same
-bound against SciPy for the reviewed Float32 Gaussian fixtures. No tolerance
-for integers, masks or exactly representable hand cases. No general
-nonfinite or unbounded-data claim.
+Use finite C-order Float32 ZYX input and normalized asymmetric 3³ taps,
+one call, no pixel scratch and a disjoint caller-owned destination.
+For inputs in [-1,1] use the upstream bound
+|error| ≤ 1e-6 + 1e-6 |Float64 reference| for Float32 rounding.
+This benchmark adds no public API.
 
 ## Dask and verification
 
 Keep the existing `da.from_array(..., chunks=chunks)` when needed and
-`.compute()` for Dask maximum and Gaussian. dask-image maximum uses
+`.compute()` for all four Dask spatial filters. dask-image maximum uses
 `map_overlap` with real neighboring blocks, boundary "none" and local SciPy
 handling physical edges. Expanded blocks and trimming can cost additional
 memory. Calling a dense native filter per independent block without overlap
@@ -145,7 +131,7 @@ release build separately and verify complete results before reporting.
 
 ## Local reproduction and status
 
-Threshold and maximum are implemented in
+The five filter routes are implemented in
 [`_chunkprocessing.py`](../qim3d/filters/_chunkprocessing.py). Only their
 computational calls change. No new import for users. The optional module
 is currently a private namespace in the external source tree. Use a
@@ -176,22 +162,24 @@ QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test
 python -m scripts.benchmark_chunkprocessing > "$out/measurements.jsonl"
 ```
 
-For the [maximum call benchmark](../scripts/benchmark_maximum_calls.py),
-also use a C compiler (`cc`) on macOS or Linux. The driver compiles
-temporary no-op functions against the pinned upstream header and imports
-the reference plane loop from ChunkProcessing's benchmarks. Run from
-this checkout after the exports above.
+The [paired benchmark](../scripts/benchmark_maximum_calls.py) compares
+all five public filters with unmodified qim3d using `--filters`. Without
+that flag it isolates maximum call overhead on macOS or Linux. This
+second mode requires `cc` to compile a temporary no-op function against
+the upstream header. It uses the same GIL-releasing ctypes interface as
+the adapter. Run after the exports above.
 
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 git show 6bebbc4:qim3d/filters/_common_filter_methods.py > "$out/original.py"
+python -B -m scripts.benchmark_maximum_calls --filters "$out/original.py" > "$out/filters.csv"
 for run in 1 2 3; do
     python -B -m scripts.benchmark_maximum_calls "$out/original.py" > "$out/maximum-$run.csv"
 done
 ```
 
-With those exports, `QIM3D_BACKEND=auto python script.py` tries both
+With those exports, `QIM3D_BACKEND=auto python script.py` tries the five
 operations in an unchanged script. Use `original` for the control. Use
 `require` for eligible workloads only. Existing 2D floating-point examples
 are intentionally unsupported by Rust. All other filter families continue
@@ -220,9 +208,9 @@ separately. This experiment reads the shared fixtures in place.
 
 | Candidate | Recommendation and equivalence gate |
 |---|---|
-| Maximum and minimum | First pursue the measured UInt16 maximum path. Minimum can use the same borrowed neighborhoods with a different reduction and verified edge handling. StackProcessing's pairwise maximum is a separate operation. |
+| Maximum and minimum | Both centered size-three reductions showed large UInt16 gains. Validate other targets before promoting either. StackProcessing's pairwise maximum is a separate operation. |
 | Threshold and histograms | Prefer NumPy for standalone masks. Evaluate merged block counts for integer histograms with exact bins and ties. Preserve subsampling, constant-image exceptions and scikit-image estimators. For [0,0,0,10,10,10] qim3d Otsu returns 0, the StackProcessing midpoint is 5. Intensity statistics select positive values after masking. |
-| Median | Test a reflected odd cube first. A singleton 7 stays 7 with side three in qim3d. A zero-padded median yields 0. Preserve origin, even-size rank choice, footprint and destination dtype. |
+| Median | Reflected odd cubes are integrated. SciPy counts constant padding on singleton axes, which the current native zero mode ignores. Preserve origin, even-size rank choice, footprint and destination dtype. |
 | Morphology | Keep SciPy grayscale footprints. For a central impulse in a 3³ binary image, a centered cube of side 3 reaches 27 sites. ChunkProcessing's radius-one directional approximation reaches 8 (signed lengths along +X, −Y and +Z with zero exterior). Even binary results differ. |
 | Gaussian derivatives, Sobel and gradients | Start only after Gaussian parity. Derivative order, sign, smoothing factors, selected axes and overflow before square root matter. The 3D unit X ramp gives center magnitude 32 in qim3d versus 2 in the StackProcessing comparison. A zero-padded correlation alone cannot replace this. |
 | Structure tensors, vectors and RGB | Preserve optional seeded noise, ascending eigenvalues, eigenvector choice and component-first (3,Z,Y,X) or (3,3,Z,Y,X) results. RGB overlay uses trailing channels. Never infer channels from extent three. Accept packed strides or separately retained component planes independently when designing future calls. No compulsory .NET packing. |

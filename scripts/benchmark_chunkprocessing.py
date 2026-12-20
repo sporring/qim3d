@@ -15,7 +15,10 @@ SEED = 20261219
 SYMBOLS = {
     "threshold": "cp_v1_threshold",
     "maximum": "cp_v1_maximum_volume_u16",
-    "correlate": "cp_v1_convolve",
+    "minimum": "cp_v1_minimum_volume_u16",
+    "median": "cp_v1_median_volume_u16",
+    "gaussian": "cp_v1_gaussian_volume_u16",
+    "correlate": "cp_v1_correlate_volume_f32",
 }
 
 
@@ -49,7 +52,6 @@ def measure(operation, backend, reuse, shape):
         setup = elapsed(start)
 
     rng = np.random.default_rng(SEED)
-    depth = shape[0]
     if operation == "correlate":
         a = rng.uniform(-1, 1, shape).astype(np.float32)
         taps = np.random.default_rng(SEED + 3).uniform(-1, 1, (3, 3, 3))
@@ -64,30 +66,31 @@ def measure(operation, backend, reuse, shape):
         out.fill(0)
     threshold = filters.Threshold(32767)
 
+    if operation not in ("threshold", "correlate"):
+        filtering = getattr(ndimage, operation + "_filter")
+        param = 1.0 if operation == "gaussian" else 3
+
     def call():
-        if operation == "threshold":
-            if backend == "direct":
-                return np.greater(a, 32767, out=out)
-            if backend == "adapter":
-                return cp.threshold(lib, a, 32767, out)
-            return threshold(a)
-        if operation == "maximum":
-            if backend == "direct":
-                return ndimage.maximum_filter(a, 3, output=out)
-            if backend == "adapter":
-                return cp.maximum(lib, a, 3, output=out)
-            return filters.maximum(a, 3, output=out)
         if backend == "direct":
-            return ndimage.correlate(a, weights, mode="constant", output=out)
-        for z in range(depth):
-            window = [(i, a[i]) for i in range(max(z - 1, 0), min(z + 2, depth))]
-            plane = out[z]
-            if (
-                cp.convolve_plane_into(lib, depth, z, window, weights, plane)
-                is not plane
-            ):
-                raise RuntimeError("No direct convolution output")
-        return out
+            if operation == "threshold":
+                return np.greater(a, 32767, out=out)
+            if operation == "correlate":
+                return ndimage.correlate(a, weights, mode="constant", output=out)
+            return filtering(a, param, output=out)
+        if backend == "adapter":
+            dst = out if reuse else np.empty(a.shape, dtype=dtype)
+            if operation == "threshold":
+                return cp.threshold_into(lib, a, 32767, dst)
+            if operation == "correlate":
+                return cp.correlate_into(lib, a, weights, dst)
+            if operation == "gaussian":
+                return cp.gaussian_zyx_into(lib, a, param, dst)
+            if operation == "median":
+                return cp.median_into(lib, a, param // 2, dst)
+            return getattr(cp, operation + "_into")(lib, a, dst)
+        if operation == "threshold":
+            return threshold(a)
+        return getattr(filters, operation)(a, param, output=out)
 
     baseline = peak_rss()
     times = []
@@ -113,7 +116,7 @@ def measure(operation, backend, reuse, shape):
         with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
             result = call()
             calls = spy.call_count
-            if calls != (depth if operation == "correlate" else 1):
+            if calls != 1:
                 raise RuntimeError(f"Unexpected native call count {calls}")
     if operation == "correlate":
         reference = ndimage.correlate(a, weights, mode="constant", output=np.float64)
@@ -124,9 +127,7 @@ def measure(operation, backend, reuse, shape):
         )
         error = float(np.max(np.abs(result - reference)))
     else:
-        expected = (
-            a > 32767 if operation == "threshold" else ndimage.maximum_filter(a, 3)
-        )
+        expected = a > 32767 if operation == "threshold" else filtering(a, param)
         np.testing.assert_array_equal(result, expected, strict=True)
         error = 0
     steady = median(times[3:])
@@ -158,6 +159,11 @@ def cases():
         for reuse in (False, True):
             for backend in backends:
                 yield "maximum", backend, reuse, shape
+        if shape in ((32, 64, 64), (64, 96, 128)):
+            for operation in ("minimum", "median", "gaussian"):
+                for reuse in (False, True):
+                    for backend in backends:
+                        yield operation, backend, reuse, shape
         if shape == (64, 96, 128):
             for backend in ("direct", "adapter"):
                 yield "correlate", backend, True, shape

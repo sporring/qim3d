@@ -440,6 +440,10 @@ def gaussian(
 
     """
 
+    result = _chunkprocessing.gaussian(volume, sigma, dask, kwargs)
+    if result is not NotImplemented:
+        return result
+
     if dask:
         if not isinstance(volume, da.Array):
             volume = da.from_array(volume, chunks=chunks)
@@ -545,6 +549,12 @@ def median(
         if footprint is None:
             raise RuntimeError("no footprint or filter size provided")
 
+    result = _chunkprocessing.neighborhood(
+        "median", volume, size, footprint, dask, kwargs
+    )
+    if result is not NotImplemented:
+        return result
+
     if dask:
         if not isinstance(volume, da.Array):
             volume = da.from_array(volume, chunks=chunks)
@@ -603,7 +613,9 @@ def maximum(
         if footprint is None:
             raise RuntimeError("no footprint or filter size provided")
 
-    result = _chunkprocessing.maximum(volume, size, footprint, dask, kwargs)
+    result = _chunkprocessing.neighborhood(
+        "maximum", volume, size, footprint, dask, kwargs
+    )
     if result is not NotImplemented:
         return result
 
@@ -663,6 +675,12 @@ def minimum(
     if size is None:
         if footprint is None:
             raise RuntimeError("no footprint or filter size provided")
+
+    result = _chunkprocessing.neighborhood(
+        "minimum", volume, size, footprint, dask, kwargs
+    )
+    if result is not NotImplemented:
+        return result
 
     if dask:
         if not isinstance(volume, da.Array):
