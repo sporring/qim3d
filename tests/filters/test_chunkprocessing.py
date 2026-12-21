@@ -392,7 +392,9 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
         fn(volume, 3, output=np.empty(volume.shape, np.uint8))
 
 
-def test_gaussian_options(fallback, volume):
+def test_gaussian_options(monkeypatch, volume):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
     for options in (
         dict(order=1),
         dict(axes=(2, 0), order=(1, 0)),
@@ -502,7 +504,9 @@ def test_legacy_adapter_fallback(monkeypatch, volume):
         filters.median(volume, 2)
 
 
-def test_negative_zero_exterior(fallback):
+def test_negative_zero_exterior(monkeypatch):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
     a = np.zeros((2, 2, 3), dtype=np.float32)
     for name in ("median", "minimum", "maximum"):
         for size, cval in ((2, -1e-80), (2, -0.0), (3, -0.0)):

@@ -15,8 +15,46 @@ use a newer matched pair at `14dcd12`. The same selector controls
 `qim3d.processing.estimate_translation`. Its reference implementation uses
 NumPy. Older matched pairs still work for their existing operations.
 The [batched solver checks](CHUNKPROCESSING_RESULTS.md#batched-symmetric-eigensystems)
-use `a6a1ef9`. The [latest checks](CHUNKPROCESSING_REMAINING.md#python-migration-verification)
-use `a555dd2`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
+use `a6a1ef9`. The [latest checks](CHUNKPROCESSING_REMAINING.md#whole-array-integration)
+use `ee442cf`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
+
+## Whole-array buffer extensions
+
+For issues #4–6, tested qim3d `a7a4201` plus this change against ChunkProcessing
+`ee442cf` with `spec/operations/qim3d-buffers.md`. The array revision is
+still 2. Require the matched entry points before dispatch, retain legacy
+eligibility for older pairs and never retry a failed native write.
+These additions apply in auto and require. Original remains the control.
+
+* For matching 8/16/32-bit integer YX or ZYX Gaussian derivatives call
+  `gaussian_derivative_into(lib, src, sigma, out, order=..., axes=...,
+  radius=..., mode=..., cval=...)`. Preserve pass order, orders 0–6, zero
+  scale skips, finite padding and all five modes. Keep signed Float64
+  intermediates and round once to nearest even with saturation. The
+  binding queries `gaussian_derivative_workspace_bytes` and allocates
+  rolling scratch. Verify its byte bound, both signs, exact ties, mixed
+  orders and identity of caller buffers. Smoothing keeps its typed passes.
+* Request `policy="propagate"` for matching Float32/64 flat rank filters
+  and flat grey plans, including fast paths. For smoothing, keep the
+  vectorized path for ordinary finite data. Use propagation for nonfinite
+  data, negative zero and unsafe Float64 pair sums. See the
+  [policy measurements](CHUNKPROCESSING_RESULTS.md#gaussian-propagation).
+  Active NaNs propagate regardless of sign. Excluded votes and zero-weight
+  taps do not contribute. Rank −0 before +0. Smooth opposing infinities
+  to NaN and preserve a constant, including −0 and finite extrema.
+  Check classes and signs exactly and use the finite tolerances below.
+  Derivatives, Sobel, non-flat heights and sampling retain separate checks.
+* Only sampling accepts additional layouts. Use the matched adapter's
+  `_sampling_storage(src, dtype, shape)` to check positive-stride NumPy
+  channels, stepped crops, transposes and Fortran arrays before reading
+  values. Pass the original array to `sample_into` or the sampling plan's
+  `apply_into`. Preserve existing rank, order, dtype and boundary limits.
+  Check exact agreement with dense sampling, original pointers and
+  unchanged backing storage. Allocate final dense channel planes once
+  for ZYXC slicing and return the existing channel-last view.
+* Issue 9 covers filter inputs, writable strided destinations and reversed
+  axes. Keep these on the reference path in auto and refuse in require.
+  Never copy an input just to enable dispatch. No public signature changes.
 
 ## Python-side migration contract
 
@@ -47,8 +85,8 @@ the historical compatibility choices below.
   the Dask reference arithmetic and test both input kinds at internal
   and physical boundaries. Use zero normalized position for a singleton
   warp axis. For channel-last random slices use only the three spatial
-  extents to choose a common plane. Leave interleaved channel reads on
-  the existing fallback until strided access is available.
+  extents to choose a common plane. Earlier adapters defer interleaved
+  channels to the reference sampler.
 * Exercise public native workloads under a pytest guard on direct
   SciPy imports from qim3d. Allow test or third-party imports. Keep
   reference-only and no-library tests separate.
@@ -122,8 +160,8 @@ Integer sources here are signed and unsigned 8, 16 and 32 bits.
   output for smoothing and sampled derivatives. Use `gaussian_derivative_into`
   for mixed partials including first order, with axes, mode, cval, radius
   and order unchanged. Accept orders through six per axis. Skip zero scales.
-  Retain floating stores between passes and one typed line. Keep integer
-  derivative destinations unsupported. Use the normalized tolerances below,
+  Retain floating stores between passes and one typed line. Matching integer
+  destinations require the later buffer extensions. Use the normalized tolerances below,
   scaling absolute error by max(1, product of derivative kernel L1 norms)
   for small scales.
 * Enable integer splines on the same calls as floating splines below.
@@ -235,8 +273,8 @@ reference path. No new streaming or overlap protocol.
   warps and slices. Borrow finite Float64 coordinates with one field
   per axis. Preserve existing formulas and axis order. Sampling requires
   finite 2D/3D scalar data, positive sizes, order 0 or 1 (Boolean only
-  order 0) or the spline subsets above. Keep invalid inputs and strided channel
-  views on SciPy. Compare complete integer results exactly, floating
+  order 0) or the spline subsets above. Use positive-stride source views on the new matched binding.
+  Keep unsupported storage on SciPy. Compare complete integer results exactly, floating
   samples with absolute and relative tolerances 2e−6 / 2e−12 for
   Float32 / Float64. Test exterior samples and half ties explicitly.
 
@@ -308,7 +346,8 @@ in both modes while recording direct SciPy imports.
 Borrow exact NumPy ndarrays in native-endian, aligned, C-contiguous
 storage. Accept read-only inputs. Preserve logical shape including singleton
 axes. Exclude negative strides, subclasses (including memmap), swapped bytes,
-unaligned data, strided slices, transposes and F-only arrays. Keep dtype
+unaligned data and, outside sampling, strided slices, transposes and
+F-only arrays. Keep dtype
 metadata on the reference path. A post-integration probe showed that
 SciPy 1.18.1 drops custom UInt16 dtype metadata on a new maximum result
 while an allocation using the source dtype retains it. This narrows the plain-array
@@ -416,14 +455,13 @@ change integer results and require an extra scratch plane. Two active
 axes need one plane, which is the size of the 2D image. Threshold retains
 its original rank.
 
-Float32 and Float64 spatial calls currently check eligibility until
-the exceptional-value rules are established for each operation.
-After checking parameters, storage and library availability, use scalar
-reductions without a temporary image. Decline NaNs, infinities, negative
-zero (including a constant rank-filter exterior that converts to
-negative zero) and Gaussian values too large for safe Float64 pair sums. These
-extra reads trade memory bandwidth for compatibility. Never scan data
-when the library is absent or for integer, Boolean or threshold calls.
+Current Float32/64 flat ranks and flat morphology use the propagating
+kernels directly. For Gaussian smoothing use scalar reductions without
+a temporary image. Select propagation for nonfinite samples, negative
+zero or Float64 values above one quarter of the maximum magnitude.
+Read the sign of a zero padding value after conversion. Older bindings
+defer exceptional requests to SciPy. Never scan data when the library
+is absent or for integer, Boolean or threshold calls.
 Compare finite extrema and median exactly. For normalized Gaussian
 fixtures use absolute and relative tolerances of 1e-6 for Float32 and
 1e-10 for Float64. Check output dtype, shape, skipped axes, immutability,
@@ -477,7 +515,8 @@ magnitude. Use no directional images in the native implementation.
 
 For `filters.gaussian(order=...)`, use the fast first partial when
 eligible and the ordered derivative binding for other supported requests.
-Keep integer-destination and unsupported floating derivatives on the reference path. A scalar order applies on each axis. A single requested
+Use the rolling Float64 path for matching 8–32 bit integer destinations.
+Keep unsupported derivatives on the reference path. A scalar order applies on each axis. A single requested
 partial requires one destination. Allocating three components to discard
 two violates the memory contract. Use the private whole-gradient route
 for all three components, and the fused native plan for tensors.
@@ -673,7 +712,7 @@ separately. This experiment reads the shared fixtures in place.
 | Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Use one floating destination for sampled derivatives of orders 0–6. Derivative order, sign, smoothing factors and selected axes still matter. |
 | Structure tensors, vectors and RGB | Preserve optional seeded noise, ascending eigenvalues, eigenvector choice and component-first (3,Z,Y,X) or (3,3,Z,Y,X) results. RGB overlay uses trailing channels. Never infer channels from extent three. Accept packed strides or separately retained component planes independently when designing future calls. No compulsory .NET packing. |
 | Components and distances | Use whole-volume labels, boxes and unsigned EDT. Keep peak selection and watershed flooding in scikit-image. |
-| Resampling and interpolation | Use nearest and linear plans or coordinate fields plus prefiltered floating and integer splines. Retain SciPy for higher-order 3D rotations, strided channels and unsupported layouts. |
+| Resampling and interpolation | Use nearest and linear plans or coordinate fields plus prefiltered floating and integer splines. Borrow validated positive-stride sampling inputs. Retain SciPy for higher-order 3D rotations and unsupported layouts. |
 
 The background for the cross-client examples is in ChunkProcessing
 spec/README.md and docs/INVENTORY.md. Keep metadata, warnings, saved

@@ -356,6 +356,8 @@ def check_spatial_dispatch(lib, a, kind):
         if op == "gaussian" and kind == "mask":
             continue
         name = f"cp_v1_{op}_volume_{kind}"
+        if a.dtype.kind == "f" and op != "gaussian":
+            name += "_propagate"
         expected = getattr(ndimage, op + "_filter")(a, param)
         out = np.empty_like(a)
         with patch.object(lib, name, wraps=getattr(lib, name)) as spy:
@@ -1107,7 +1109,9 @@ def test_integer_gaussian_float_output(native, dtype, dst, tol):
     )
 
 
-def test_revision_two_limits(native):
+def test_revision_two_limits(native, monkeypatch):
+    # Reproduce revision 2 before the integer destination extension.
+    monkeypatch.delattr(native[0], "gaussian_derivative_workspace_bytes", raising=False)
     src = np.arange(12, dtype="i2").reshape(3, 4)
     for output, order in [(None, 1), (np.float32, 7), (np.float16, 1)]:
         with pytest.raises(NotImplementedError):

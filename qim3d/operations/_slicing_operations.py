@@ -216,19 +216,17 @@ class _Slicer:
         coords += self.origin[:, None, None]
         # interpolate
         if volume.ndim > 3:
-            # color channels last
-            return np.moveaxis(
-                np.array(
-                    [
-                        _spatial.map_coordinates(volume[..., c], coords, order=order)
-                        for c in range(volume.shape[-1])
-                    ]
-                ),
-                0,
-                -1,
+            # Keep each destination dense and expose the existing channel-last
+            # view. The input channels remain borrowed, including their gaps.
+            # Preserve native byte order for the reference sampler as well.
+            planes = np.empty(
+                (volume.shape[-1], *coords.shape[1:]),
+                dtype=np.result_type(volume.dtype),
             )
-        else:
-            return _spatial.map_coordinates(volume, coords, order=order)
+            for c, plane in enumerate(planes):
+                _spatial.map_coordinates(volume[..., c], coords, order=order, out=plane)
+            return np.moveaxis(planes, 0, -1)
+        return _spatial.map_coordinates(volume, coords, order=order)
 
     def update_volume(self, data, volume, axis=0):
         """
@@ -286,6 +284,9 @@ def get_random_slice(
     Extracts an arbitrary 2D plane (slice) from the 3D volume at a random orientation and position.
 
     For channel-last data, all channels use the same spatial plane.
+    Current native builds read positive-stride NumPy channels directly and
+    write separate dense planes in the result. Reversed axes use the
+    reference sampler in automatic mode.
 
     For dense Int64 and UInt64 volumes, the optional native sampler
     preserves integer precision above 2⁵³. Linear interpolation rounds

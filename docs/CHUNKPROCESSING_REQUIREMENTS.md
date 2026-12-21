@@ -3,10 +3,17 @@
 **For the ChunkProcessing development thread · 21 December 2026**
 
 Use the [active Section 1 handover](CHUNKPROCESSING_REMAINING.md) for
-the outstanding items and integer derivative workspace review. Tested
+the current status. The initial inventory tested
 qim3d `d2d9cc0` plus this integration against ChunkProcessing `0fffbca`.
 See [results](CHUNKPROCESSING_RESULTS.md). This document retains the
 broader inventory, earlier observations and longer-term proposals.
+
+ChunkProcessing `ee442cf` closes #4–6. Matching integer derivatives,
+exceptional floating-point policies and positive-stride sampling are
+integrated. [Issue #9](https://github.com/sporring/ChunkProcessing/issues/9)
+covers the remaining views. The [Gaussian performance investigation](CHUNKPROCESSING_RESULTS.md#gaussian-propagation)
+is already underway in ChunkProcessing. Keep the numerical rules from
+issue #5 while optimizing the existing `policy="propagate"` option.
 
 Issue #8 is integrated at ChunkProcessing `1b2cb73`. See the
 [64-bit pixel contract](CHUNKPROCESSING.md#exact-int64-and-uint64-pixels)
@@ -62,10 +69,10 @@ Threshold replaces a NumPy comparison.
 
 | Area | Functions / calls | Outstanding work for full-volume Python calls |
 |---|---:|---|
-| Gaussian, maximum, minimum, median | 4 / 4 | Matching integer Gaussian derivative output, orders above six, exceptional floats and unsupported dtype pairs. |
+| Gaussian, maximum, minimum, median | 4 / 4 | Orders above six, exceptional derivative inputs, filter views and unsupported dtype pairs. |
 | Sobel | 1 / 3 | Widened integer arithmetic in auto and require with revision 2. Dask keeps reference arithmetic. |
 | Grayscale morphology | 6 / 6 | Widened integer arithmetic in auto and require with revision 2. Non-flat Boolean inputs still use the reference path. |
-| Geometry | 3 / 13 | Integer and floating splines integrated. Strided color channels and higher-order 3D rotations still use SciPy. |
+| Geometry | 3 / 13 | Integer and floating splines integrated. Positive-stride channel reads integrated. Reversed axes and higher-order 3D rotations still use SciPy. |
 | Components | 3 / 5 | YX and ZYX labels and boxes integrated. Consider less parent storage for sparse masks and a single-ID bounds query. |
 | Distance | 1 / 1 | Exact YX and ZYX Float64 unit spacing integrated. Other layouts need fallback. |
 
@@ -127,9 +134,8 @@ image. Until an option is available, unsupported calls stay on SciPy.
 |---|---|---|
 | P0 | Matching wheel and scalar contracts | Ship paired builds with the delivered load-time check. Verify fused Gaussian fixtures and retain typed scalar comparisons. |
 | P1 | Gaussian → Otsu → strict mask → labels and boxes | Otsu estimator semantics remain. Labels and boxes delivered. |
-| P1 | Matching integer Gaussian derivative output | Preserve signs and bound workspace before the final conversion. |
-| P1 | Exceptional floats | Define NaN, infinity and zero rules independent of traversal order. |
-| P2 | Borrowed strided views | See the [Section 1 handover](CHUNKPROCESSING_REMAINING.md) for interfaces and acceptance tests. |
+| In progress | Gaussian propagation performance | Restore ordinary finite throughput on mixed-sign Float32 and Float64 without extra image buffers. |
+| P2 | Borrowed filter views, writable destinations and reversed axes (#9) | See the [view requirements](CHUNKPROCESSING_REMAINING.md#6-borrowed-strided-inputs-and-destinations). |
 | P3 | Gaussian derivative orders above six | Establish independent accuracy budgets. |
 | P2 | Interpolation, transforms, remaining estimators and tensor optimization | Match coordinates, precision, pass order and public output layout. |
 | P2 | Peak selection, watershed and local thickness | Implement global algorithms with explicit memory bounds and passes. |
@@ -172,7 +178,7 @@ archives and the upstream release review. Leave qim3d's MIT license intact.
   allocation errors as `MemoryError` where available and execution failures
   as `RuntimeError`. Contain panics. Never retry after execution starts.
   qim3d retains original, automatic and strict modes. Keep negative strides,
-  transposes, Fortran-only storage, subclasses including memmaps, dtype
+  non-sampling transposes and Fortran-only storage, subclasses including memmaps, dtype
   metadata, invalid requests and unverified aliases on the reference path
   until explicitly supported. Avoid redundant scans inside the binding.
 
@@ -245,14 +251,14 @@ document deliberate differences even when no new variant is planned.
    `level = np.float64(1 - 2**-30)`, `x > level` is true and the binding
    returns false. With `float(level)` NumPy also returns false. qim3d
    keeps NumPy scalar levels on NumPy because the mask changes.
-3. **P1 · Floating Gaussian.** Keep fused arithmetic. For positive
+3. **Delivered · Floating Gaussian.** Keep fused arithmetic. For positive
    smoothing weights, propagate a contributing NaN. A single infinity
    sign dominates finite contributions and opposing infinities yield NaN.
    Exclude zero-weight taps. Test a finite constant near the type maximum
    to detect avoidable overflow from adding symmetric samples before
    weighting. Document unsupported ranges explicitly.
-4. **P1 · Floating neighborhoods.** For Float32/64 extrema and median,
-   propose propagating any active NaN, regardless of its sign or payload.
+4. **Delivered · Floating neighborhoods.** For Float32/64 extrema and median,
+   propagate any active NaN, regardless of its sign or payload.
    Order infinities numerically. For equal zero extrema prefer −0 for
    minimum and +0 for maximum when both signs occur. Use −0 before +0
    for the upper median. Test equivalent dense, separable and sparse
@@ -261,7 +267,7 @@ document deliberate differences even when no new variant is planned.
 
    For reflected size 3 on Float64
    shape (1,1,3), `[1, NaN, 2]` gives maximum `[1,2,2]` in SciPy and three
-   NaNs in ChunkProcessing. The proposed result is three NaNs for either
+   NaNs in ChunkProcessing. The adopted result is three NaNs for either
    NaN sign. On `[+0,-0,+0]` SciPy gives `[-0,+0,+0]`
    and native gives three positive zeros. Compare NaN positions, sign bits,
    infinities and repeated equal values along every axis on each build.
@@ -520,10 +526,9 @@ for a whole gradient but would allocate two unnecessary volumes for
 
 **Delivered · Integer sources with floating output.** Revision 2 accepts
 borrowed integer YX and ZYX inputs with explicit Float32/64 destinations.
-Matching integer destinations remain open. Use floating
-intermediates across all active axes. Where an integer destination is
-requested, round to nearest with a documented tie rule and saturate once
-at the end. Preserve qim3d's public dtype selection. Never wrap negative
+Matching integer destinations are available in `ee442cf`. Use signed
+Float64 rolling intermediates across all active axes. Round once to
+nearest even and saturate at the end. Preserve qim3d's public dtype selection. Never wrap negative
 derivatives into unsigned intensities between passes.
 
 Use the floating destination as intermediate storage when possible.

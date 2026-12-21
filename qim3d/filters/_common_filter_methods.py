@@ -438,8 +438,14 @@ def gaussian(
 
     Revision 2 supports signed and unsigned 8–32 bit images with
     Float32 or Float64 output, preserving fractions between passes.
-    Sampled derivatives through order six per selected axis require
-    floating output. A single same-type floating first partial in increasing
+    For sampled derivatives through order six per selected axis, current
+    native builds also support matching 8–32 bit integer output. They keep
+    signed Float64 partials, round once to nearest even and clip to the
+    output range. Request floating output to retain negative derivatives
+    on unsigned images. For floating smoothing, contributing NaNs or
+    opposing infinities yield NaN. Exceptional samples and negative zero
+    can require a slower kernel that skips zero-weight taps.
+    A single same-type floating first partial in increasing
     axis order uses the optimized reflect or nearest kernel. Higher and mixed
     orders preserve the requested pass order.
     Unsupported combinations use SciPy in automatic mode.
@@ -574,6 +580,10 @@ def median(
     into Float32 or Float64 output. For Int64 and UInt64, the centered
     odd-size native path selects and stores the exact integer sample.
 
+    With current ChunkProcessing builds, an active NaN propagates to
+    the output and negative zero sorts before positive zero. Excluded
+    footprint entries have no effect. SciPy can give different results.
+
     This non-linear filter replaces each voxel with the median value of its neighbors. Unlike Gaussian blurring, which can fuzzy boundaries, the median filter is particularly effective at despeckling images (removing isolated bright or dark outliers) without blurring sharp transitions or structural details. It supports both standard in-memory processing and parallelized execution via Dask for large datasets.
 
     Args:
@@ -641,6 +651,10 @@ def maximum(
     The centered size-three native path preserves all Int64 and UInt64
     bits when the output dtype matches the input.
 
+    With current ChunkProcessing builds, an active NaN propagates to
+    the output and negative zero sorts before positive zero. Excluded
+    footprint entries have no effect. SciPy can give different results.
+
     This operation replaces the value of each voxel with the maximum value found within its defined neighborhood. It results in the expansion (dilation) of bright regions and the erosion of dark regions. It is commonly used for finding local peaks, reducing salt noise (dark spots in bright regions), or as the first step in morphological gradients.
 
     Args:
@@ -703,6 +717,10 @@ def minimum(
     from integers up to 32 bits directly into Float32 or Float64 output.
     The centered size-three native path preserves all Int64 and UInt64
     bits when the output dtype matches the input.
+
+    With current ChunkProcessing builds, an active NaN propagates to
+    the output and negative zero sorts before positive zero. Excluded
+    footprint entries have no effect. SciPy can give different results.
 
     This operation replaces the value of each voxel with the minimum value found within its defined neighborhood. It results in the erosion of bright regions and the expansion (dilation) of dark regions. It is commonly used to remove salt noise (isolated bright pixels), darken the overall image, or separate touching objects in bright foregrounds.
 

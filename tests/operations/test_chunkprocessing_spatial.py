@@ -59,11 +59,18 @@ def test_spatial_fallback(monkeypatch, volume):
         _spatial.distance_transform_edt(mask[0]),
         ndimage.distance_transform_edt(mask[0]),
     )
+    # A matched older adapter must still defer transposed sources.
+    np.testing.assert_array_equal(
+        _spatial.zoom(volume.T, 2, order=0), ndimage.zoom(volume.T, 2, order=0)
+    )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError):
+        _spatial.zoom(volume.T, 2, order=0)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
     monkeypatch.setattr(
         cp, "_load", lambda path: pytest.fail("unexpected native probe")
     )
     for src, factor, order in [
-        (volume.T, 2, 0),
         (volume[::-1], 2, 1),
         (mask, 2, 3),
         (volume, 0.01, 1),
@@ -529,3 +536,7 @@ def test_channel_last_slice(monkeypatch, volume):
         axis=-1,
     )
     np.testing.assert_array_equal(actual, expected, strict=True)
+    swapped = rgb.astype(rgb.dtype.newbyteorder("S"))
+    np.testing.assert_array_equal(
+        operations.get_random_slice(swapped, 3, 5, seed=42), expected, strict=True
+    )

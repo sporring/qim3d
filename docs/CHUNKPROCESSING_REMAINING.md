@@ -4,7 +4,7 @@
 functions have a replacement for at least one input class. Int64 labeling
 and linear slice sampling now run natively. The next step is to define
 which inputs qim3d promises to handle without SciPy, including unsupported
-layouts, exceptional floating-point inputs and integer Gaussian derivatives.
+filter layouts, dtype conversions and exceptional derivative inputs.
 
 This is the active handover for the [broader inventory](CHUNKPROCESSING_REQUIREMENTS.md).
 It covers image processing performed directly by qim3d. Dependencies of
@@ -12,7 +12,45 @@ other packages, user-supplied pipeline callbacks and new public APIs are
 outside the removal decision. Keep whole-array calls and the current
 Dask scheduling model. No streaming interface is requested.
 
-## Python migration verification
+## Whole-array integration
+
+Tested qim3d `a7a4201` plus this change against the release build and
+matching Python adapter from ChunkProcessing `ee442cf` on macOS arm64.
+The array revision stayed at 2. A positive revision check alone would
+enable unsupported requests on earlier installations. See the
+[contract](CHUNKPROCESSING.md#whole-array-buffer-extensions)
+and [regression cases](../tests/filters/test_chunkprocessing_buffers.py).
+
+| Check | Result |
+|---|---|
+| Before updating dispatch | 389 prior tests passed. 17 new cases failed and the layout exclusions passed. |
+| Public subset and focused checks with direct imports blocked | 129 passed in auto and 129 in require. Focused cases select their own modes. |
+| Filters, morphology, operations, segmentation, generation and processing | 407 passed with native tests enabled. Without the adapter and library, 143 passed and 264 skipped. |
+| Offline repository suite | 638 passed with native tests enabled. Four local HTTP and two external DOI tests excluded. |
+| Older matched pair `a555dd2` | Six automatic fallbacks matched original byte for byte and all six strict calls refused. |
+
+The guarded command below includes the 18 new tests. The suites overlap.
+The [Gaussian performance investigation](CHUNKPROCESSING_RESULTS.md#gaussian-propagation)
+is in progress upstream. Keep the local finite-data check until the
+propagating implementation has comparable cost for ordinary data.
+
+Run the guard with the matched adapter and library configured. Exclude
+deliberate reference and fallback tests from this command.
+
+```sh
+for mode in auto require; do
+    QIM3D_BACKEND="$mode" QIM3D_TEST_NATIVE=1 python -B -m pytest -q \
+        --no-direct-scipy tests/filters/test_backend_contract.py \
+        tests/filters/test_chunkprocessing_buffers.py \
+        tests/filters/test_filters.py tests/morphology \
+        tests/operations/test_operations.py tests/operations/test_warping.py \
+        tests/operations/test_slicing.py tests/segmentation/test_segmentation.py \
+        tests/generate tests/processing/test_structure_tensor.py \
+        tests/features tests/mesh tests/data_handling tests/test_smoke.py
+done
+```
+
+## Earlier Python migration verification
 
 Tested qim3d `57b0133` plus this change on macOS arm64 with a matched
 ChunkProcessing `a555dd2` release build, Python 3.12.16, NumPy 2.5.5 and
@@ -40,20 +78,6 @@ checks direct Python import statements from qim3d, even for cached modules.
 It allows reference imports in tests and imports by other packages. It
 does not measure native calls. Use the separate ABI tests for that.
 
-Run the guard with the matched adapter and library configured. Exclude
-deliberate reference and fallback tests from this command.
-
-```sh
-for mode in auto require; do
-    QIM3D_BACKEND="$mode" QIM3D_TEST_NATIVE=1 python -B -m pytest -q \
-        --no-direct-scipy tests/filters/test_backend_contract.py \
-        tests/filters/test_filters.py tests/morphology \
-        tests/operations/test_operations.py tests/operations/test_warping.py \
-        tests/operations/test_slicing.py tests/segmentation/test_segmentation.py \
-        tests/generate tests/processing/test_structure_tensor.py \
-        tests/features tests/mesh tests/data_handling tests/test_smoke.py
-done
-```
 
 ## Issue 8 integration
 
@@ -146,12 +170,12 @@ aliases and helpers. They measure interface use, not independent algorithms.
 | Caller | Available now | Remaining conditions |
 |---|---|---|
 | `filters.Threshold` | Native strict comparison for supported rank 1–4 arrays, direct canonical bytes in NumPy bool output | Fractional integer-image thresholds and unsupported levels retain NumPy. Statistical threshold estimation is separate. Neither blocks SciPy removal. |
-| Gaussian | Typed smoothing, mixed integer to floating smoothing, sampled derivatives through six per selected axis with floating output | A positive order on an integer image defaults to integer output. Also review Boolean images, cross-precision floats, nonfinite values and unsupported parameters. Auto handles eligible all-zero scales in NumPy. |
-| Minimum, maximum, median | Real numeric and Boolean footprints, integer to floating output, rectangular extrema with one mode per selected axis | Unsupported dtype pairs, exceptional floats and unusual ranks/layouts still reach the reference. Reject invalid sparse mode tuples before writing. |
+| Gaussian | Typed smoothing, mixed integer to floating smoothing, sampled derivatives through six per selected axis with floating or matching 8–32 bit integer output. Exceptional floating smoothing supported. | Boolean images, cross-precision floats, exceptional derivatives and unsupported parameters. Auto handles eligible all-zero scales in NumPy. |
+| Minimum, maximum, median | Real numeric and Boolean footprints, integer to floating output, rectangular extrema with one mode per selected axis | Flat kernels propagate active NaNs. Unsupported dtype pairs and unusual ranks/layouts still reach the reference. Reject invalid sparse mode tuples before writing. |
 | Sobel and non-flat morphology | Widened integer arithmetic in both native modes with revision 2. | Integer heights must be integral and in range. Boolean non-flat structures, fractional integer votes and mixed morphology outputs need a policy. |
 | Segmentation | YX/ZYX labeling and EDT include Int64/UInt64 pixels. Boxes use Int32/Intp labels. Public connected components still requires 3D. | Unsupported views, empty cases and existing label capacity limits. Peak selection and watershed flooding remain in scikit-image. |
 | Generation, mesh, utilities, visualization and OME-Zarr | Six zoom sites and linear rotation of generated blobs. Prefiltered integer and floating splines of orders 2–5 on eligible calls. Auto handles eligible zooms that round to an empty output. | Boolean interpolation above order zero, unsupported ranks and views. The private 3D higher-order rotation fallback avoids a full coefficient volume. The current blob caller requests order one. |
-| Slicing and warps | Borrowed Float64 coordinates, including Int64/UInt64 pixels at orders 0 and 1. Direct stretch and shear plans remain limited to earlier types. | Strided channels, nonfinite coordinates, 64-bit integer splines and unsupported layouts. |
+| Slicing and warps | Borrowed Float64 coordinates and positive-stride source views, including Int64/UInt64 pixels at orders 0 and 1. Direct stretch and shear plans remain limited to earlier types. | Reversed axes, nonfinite coordinates, 64-bit integer splines and unsupported layouts. |
 
 ## Upstream issues and priorities
 
@@ -164,9 +188,10 @@ issues. Issue numbers and historical qim3d request IDs are separate.
 | Priority | GitHub issue | Consumer acceptance |
 |---|---|---|
 | Integrated | [#8 Define exact Int64 and UInt64 pixel support operation by operation](https://github.com/sporring/ChunkProcessing/issues/8) | Passed the public subset in both modes. Keep coverage operation-specific. |
-| P1 | [#4 Support matching integer Gaussian derivative destinations with bounded scratch](https://github.com/sporring/ChunkProcessing/issues/4) | Preserve negative partials through smoothing. See request 2. |
-| P1 | [#5 Specify exceptional floating-point behavior across equivalent filter paths](https://github.com/sporring/ChunkProcessing/issues/5) | Check classification and zero sign across fast and general paths. See request 4. |
-| P2 | [#6 Borrow strided NumPy views without channel repacking](https://github.com/sporring/ChunkProcessing/issues/6) | Start with scalar channel reads and stepped crops. See request 6. |
+| Integrated | [#4 Matching integer Gaussian derivative destinations](https://github.com/sporring/ChunkProcessing/issues/4) | Signed Float64 partials and one final rounding. See request 2. |
+| Integrated | [#5 Exceptional floating-point behavior](https://github.com/sporring/ChunkProcessing/issues/5) | Propagation on flat ranks, flat morphology and smoothing. See request 4. |
+| Integrated | [#6 Borrow strided NumPy views](https://github.com/sporring/ChunkProcessing/issues/6) | Positive-stride sampling sources, including RGB channels. |
+| Backlog | [#9 Filter views, writable destinations and reversed axes](https://github.com/sporring/ChunkProcessing/issues/9) | See request 6. Historical request 9 concerns Gaussian orders and belongs to GitHub issue 7. |
 | P3 | [#7 Establish a safe upper bound for sampled Gaussian derivative orders above six](https://github.com/sporring/ChunkProcessing/issues/7) | No current internal caller requires an order above six. See request 9. |
 | Performance | [#2 Isolate Python threshold overhead against NumPy](https://github.com/sporring/ChunkProcessing/issues/2) | Retain strict comparison, destination ownership and the direct NumPy baseline. |
 
@@ -176,7 +201,7 @@ have no direct ndimage replacement role here.
 
 The original qim3d requests for integer splines (1), widened Sobel (3),
 per-axis extrema (5), additional floating destinations (7) and YX objects
-(8) are delivered for the agreed subsets. Request 2 has floating
+(8) are delivered for the agreed subsets. Request 2 has floating and matching integer
 destinations and request 9 has order six. Keep the existing generic
 Python calls with a leading `lib` in the private adapter. Leave scalar
 specialization in ChunkProcessing. Preserve .NET’s canonical UInt8 masks,
@@ -239,8 +264,9 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
   inputs. It combines overlapping directional filters before one eager
   computation. Dask retains reference arithmetic. The class honors chunks.
 * [Random slicing](../qim3d/operations/_slicing_operations.py) accepts ZYX
-  and ZYXC. All channels use the same spatial plane. Interleaved channel
-  views still use the reference sampler pending issue 6.
+  and ZYXC. All channels use the same spatial plane. Verified interleaved
+  channel views use their original pointers. Each call writes one dense
+  plane in the final allocation. Moving the channel axis is a view.
 * [Curve and twist](../qim3d/operations/_volume_operations.py) use position
   zero for a singleton axis, retaining explicit curve offsets.
 * In auto, eligible zero-scale Gaussian calls write directly to the
@@ -254,7 +280,8 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
 ### Memory and execution review
 
 * `_dense` deliberately excludes subclasses, memmaps, negative strides,
-  non-native byte order and non-C layouts. TIFF virtual stacks can be
+  non-native byte order and non-C layouts. Sampling separately accepts
+  verified positive strides with an owning NumPy allocation. TIFF virtual stacks can be
   memmaps and `operations.subsample` returns a view. Distinguish a dense
   mapping with a live owner from an arbitrary array subclass and from
   strided storage. Preserve borrowed lifetimes through GIL-releasing calls.
@@ -268,7 +295,8 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
   requested ID. A 3D query costs 49 bytes per ID on a 64-bit host before
   Python conversion. Consider a single-ID bounds operation only after
   measuring sparse high IDs. Labels are mutable, so cached bounds can age.
-* `_compatible_values` can read a floating image three times. Sampling also
+* Flat rank filters now avoid scanning values. `_compatible_values` can
+  still read a floating image three times for smoothing. Sampling also
   scans coordinates. Keep the current reductions until a combined scan
   wins on the relevant targets. `_safe_heights` checks source extrema on
   older typed integer paths. Revision 2 widens directly. Account for these passes in public benchmarks.
@@ -335,103 +363,56 @@ application pipelines and model training with their existing owners.
 
 ## 2. Integer-source Gaussian derivatives
 
-**Open part of issue #4.** The default integer destination still needs support.
+**Closed and integrated in issue #4.** Use
+`gaussian_derivative_into(src, sigma, out, *, order, axes=None,
+radius=None, mode="reflect", cval=0, scratch=None)` with matching signed
+or unsigned 8/16/32-bit output. Keep signed Float64 partials in axis order,
+round once to nearest even and saturate. Negative derivatives on unsigned
+images can become zero. Request floating output to retain them. This can
+change results compared with SciPy's intermediate integer stores.
 
-Extend `gaussian_derivative_into(src, sigma, out, *, order, axes=None,
-radius=None, mode="reflect", cval=0, scratch=None)` to matching integer
-destinations. All six integer sources to Float32/64 are delivered.
-Preserve sampled derivatives, selected pass order,
-orders 0–6, at least one derivative, per-axis scales, zero-scale skips,
-explicit radii and the five existing boundary modes.
-
-Use Float64 tap accumulation. For floating output use its precision between
-passes and reuse the output plus one typed line. For integer output keep
-signed floating intermediates and round once at the end, proposed nearest
-even with saturation. Avoid a full floating conversion image. Keep the current typed
-smoothing contract separate.
-
-### Workspace decision for matching integer output
-
-Proceed with the proposed rolling algorithm subject to a preflight
-workspace query. Keep `gaussian_derivative_into` and add a query such as
-`gaussian_derivative_workspace_bytes(shape, dtype, sigma, *, order,
-axes=None, radius=None, mode="reflect")` for matching integer output.
-Report a checked upper bound including taps, line, index metadata and
-alignment. Specify the scratch dtype. Reject insufficient scratch before
-writing. Keep the existing floating path unchanged.
-
-* For three active passes A,B,C in requested order, cache at most
-  `8 × nA × nB × min(nC, 2rC + 1)` bytes of Float64 AB results plus
-  a longest line, taps and plane keys. Recompute dropped planes at
-  wraps. Borrow input and map exterior coordinates directly.
-* For 64×96×128 in Z,Y,X order with σ = 1 and radius 4, the plane
-  cache is 432 KiB plus a 1 KiB line and metadata. One full Float64
-  volume would cost 6 MiB. If the last support spans the final axis,
-  the cache can reach that full volume. Tile an earlier axis with
-  recomputation or expose this case before allocation so qim3d can
-  decline it. Never silently allocate a full floating image.
-* Two active axes can process independent slices. Prefer a rolling
-  line cache or recomputation for YX to avoid a whole Float64 image.
-  One active axis needs no floating image. Skip zero scales first.
-  Round once to nearest even and saturate to the destination range.
-* Exercise reordered axes, all five modes, singleton and short last
-  axes, oversized supports, multiple wraps and a scratch buffer one
-  element short. Check the reported bound and actual peak on each case.
-
-**Acceptance.** Compare against high-precision direct sums of sampled
-derivative taps. Use opposing ramps, impulses, mixed partials, radius zero,
-reordered axes and a falling edge followed by smoothing. Check sign and
-scale before conversion. A negative derivative must never become a large
-positive contribution to a later pass.
+The binding queries `gaussian_derivative_workspace_bytes` before allocating.
+At 64×96×128, σ = 1 and order (1,0,0), the rolling cache, line and taps
+use 443,352 bytes against 6,291,456 for a Float64 volume. Wide supports
+use tiling. Tests compare the query with the workspace handed to Rust,
+check exact half ties and verify original input and destination addresses.
 
 ## 4. Exceptional floating-point inputs
 
-**Issue #5.** The rules below are proposed acceptance criteria.
-
-Publish an explicit contract for Float32/64 `grey_plan` extrema,
-`median_plan`, the corresponding fast paths and `gaussian_into`. Provide
-an opt-in policy where existing semantics differ. Retain existing total
-ordering for consumers that select it. Document the supported exceptional
-cases for derivatives, Sobel and sampling separately.
-
-- Under the proposed rank rule an active NaN propagates regardless of sign or
-  payload. Ignore excluded footprint entries. Order infinities numerically,
-  with −0 preceding +0 for minimum, maximum and upper median.
-- For positive smoothing weights, propagate a contributing NaN. A sole
-  infinity sign dominates finite samples. Opposing infinities yield NaN.
-  Exclude zero-weight taps. Specify how to avoid intermediate overflow
-  when a finite result is representable, or state the unsupported range.
-- Preserve existing workspace bounds. Do not allocate an image-sized
-  validity mask. Where a whole-image scan remains necessary, report
-  its cost separately. The existing `float_bounds` API is sufficient.
-
-**Acceptance.** Test both NaN signs, ±infinity, signed-zero ties, constant
-exteriors and a near-maximum finite constant. Compare equivalent dense,
-separable, sparse and vector-tail paths. Reflected width-three maximum
-on `[1, NaN, 2]` should give three NaNs under the proposed rule. Check
-classification and sign bits independently of ordinary error tolerances.
+**Closed and integrated in issue #5.** Use `policy="propagate"` for
+Float32/64 flat rank and morphology calls. Active NaNs propagate regardless
+of sign. Excluded votes do not count. Negative zero precedes positive zero.
+For smoothing use the propagating path for exceptional inputs, negative
+zero and possible pair overflow. Skip zero-weight taps. Opposing infinities
+produce NaN and a single infinity sign dominates. Check classification and
+zero signs independently of finite tolerances. Derivatives, non-flat
+structures, Sobel and sampling retain separate eligibility limits.
 
 ## 6. Borrowed strided inputs and destinations
 
-**Issue #6.** The first consumer is channel-last slice sampling.
+**Closed and integrated in issue #6.** Borrow aligned positive-stride
+YX or ZYX sampling sources via `sample_into` and sampling plans. Validate
+the reachable byte range against contiguous NumPy-owned backing storage
+before scanning values. Preserve each dense dtype and order restriction.
+Test stepped crops, transposes, Fortran layouts, read-only channels,
+spline coefficients and exact 64-bit point sampling. Coordinates,
+workspace and output remain dense.
 
-Extend existing `sample_into`, sampling plan `apply_into` and filter
-`*_into` or `apply_into` calls without changing their public signatures.
-Start with positive-stride source views for sampling, especially a scalar
-channel of an interleaved YX or ZYX image. Next cover stepped crops,
-transposed and Fortran views, then disjoint writable output views and
-negative strides where safe. Use the same dtype pairs as each dense call.
+**Backlog · [GitHub #9](https://github.com/sporring/ChunkProcessing/issues/9).**
+Keep existing whole-array `*_into` and plan `apply_into` signatures, dense
+fast paths and the .NET ABI. Extend rank filters and Gaussian calls to
+positive-stride input channels and stepped crops. Support writable views
+that are disjoint at the element level, including separate channels in the
+same allocation. Reject actual overlap and internally aliased writes
+before mutation. Evaluate reversed axes using checked signed offsets and
+bounds against a known live owner. Keep logical axes, borders, rounding
+and dtypes independent of physical layout. No implicit copies or repacking.
 
-Validate signed byte offsets, reachable backing storage, alignment,
-owner lifetime and absence of writable aliasing. Reject unsafe layouts
-before writes. Keep the logical axis order and physical border semantics.
-No automatic contiguous copies. A Python-side descriptor may adapt these
-views without changing the shared dense storage convention.
-
-**Acceptance.** Check actual pointers and allocated bytes. Compare views
-to independent logical-index fixtures. Test channel sentinels, a reversed
-axis, padded rows, read-only views, untouched output gaps, deliberately
-overlapping destinations and dense-path throughput.
+Verify actual pointers, channel sentinels, untouched output gaps, negative
+and broadcast strides, overlap rejection, and agreement with dense results.
+Measure single-worker throughput, allocations and peak workspace for
+dense and strided inputs and outputs separately. Until then, these
+layouts use automatic fallback or strict refusal.
 
 ## 9. Gaussian derivative orders above six
 

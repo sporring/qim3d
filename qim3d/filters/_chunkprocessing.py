@@ -36,6 +36,13 @@ def _has_round_two(adapter):
     )
 
 
+def _has_buffer_api(adapter):
+    # The matched buffer extensions did not increment ARRAY_FILTER_REVISION.
+    return _has_round_two(adapter) and hasattr(
+        adapter, "gaussian_derivative_workspace_bytes"
+    )
+
+
 def _integer64(dtype):
     return dtype in (np.int64, np.uint64)
 
@@ -147,8 +154,8 @@ def _dense(a):
 def _compatible_values(src, operation, limit=None):
     if operation == "threshold" or src.dtype.kind != "f":
         return True
-    # Native rank filters use total ordering. Gaussian assumes finite samples
-    # and adds symmetric pairs in float64. Reduce without a full-image mask.
+    # Older rank filters use total ordering. Fast Gaussian smoothing adds
+    # symmetric pairs in Float64. Reduce without a full-image mask.
     low, high = src.min(), src.max()
     if not (np.isfinite(low) and np.isfinite(high)):
         return False
@@ -256,8 +263,31 @@ def _dispatch(
     else:
         name = operation + "_into"
     call = getattr(adapter, name, None)
-    if call is None or not _compatible_values(src, operation, limit):
+    if call is None:
         return _unsupported(selection, operation)
+    if (
+        operation == "gaussian_derivative"
+        and dtype.kind in "iu"
+        and not _has_buffer_api(adapter)
+    ):
+        return _unsupported(selection, operation)
+
+    if src.dtype.kind == "f" and operation != "threshold":
+        options = plan if plan is not None else kwargs
+        buffers = _has_buffer_api(adapter)
+        flat = plan is not None and "structure" not in plan
+        if buffers and (flat or operation in ("maximum", "minimum", "median")):
+            # One rank call, including NaNs and signed zeros, without a scan.
+            options["policy"] = "propagate"
+        elif not _compatible_values(src, operation, limit) or (
+            "cval" in options and _negative_zero(src.dtype, options["cval"])
+        ):
+            # Fast finite smoothing is substantially cheaper. Derivatives
+            # and non-flat structures do not support propagation.
+            smoothing = operation == "gaussian" and not any(kwargs.get("order", ()))
+            if not (buffers and smoothing):
+                return _unsupported(selection, operation)
+            kwargs["policy"] = "propagate"
 
     if plan is not None:
         if "structure" in plan:
@@ -410,9 +440,13 @@ def _check_keywords(kwargs, supported):
 
 
 def _volume(a, dask, *, integer64=False):
+    return dask is False and _dense(a) and _scalar_image(a, integer64=integer64)
+
+
+def _scalar_image(a, *, integer64=False):
+    """Check shape and dtype only. Each caller must validate storage separately."""
     return (
-        dask is False
-        and _dense(a)
+        type(a) is np.ndarray
         and a.ndim in (2, 3)
         and a.size > 0
         and (
@@ -429,18 +463,20 @@ def _axes(value, ndim):
     return (_integer(value),) * ndim
 
 
+def _negative_zero(dtype, value):
+    if dtype.kind != "f" or value > 0 or value < -np.finfo(dtype).tiny:
+        return False
+    with np.errstate(under="ignore"):
+        typed = dtype.type(value)
+    return typed == 0 and np.signbit(typed)
+
+
 def _rank_constant(dtype, value):
     if not isinstance(value, (int, float, np.integer, np.floating, np.bool_)):
         return False
     if dtype.kind == "f":
         limit = float(np.finfo(dtype).max)
-        if not -limit <= value <= limit:
-            return False
-        # A negative zero in the exterior has the same total-order issue
-        # as one in the input, including underflow when stored as Float32.
-        with np.errstate(under="ignore"):
-            typed = dtype.type(value)
-        return typed != 0 or not np.signbit(typed)
+        return -limit <= value <= limit
     if dtype.kind == "b":
         return value in (0, 1)
     limits = np.iinfo(dtype)
@@ -553,6 +589,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
         and size % 2
         and type(cval) in (int, float)
         and cval == 0
+        and not (boundary == "constant" and _negative_zero(a.dtype, cval))
     ):
         # The fast zero-exterior median omits singleton axes.
         if boundary == "reflect" or (boundary == "constant" and min(a.shape) > 1):
@@ -752,10 +789,9 @@ def gaussian(a, sigma, dask, kwargs):
     operation = "gaussian"
     limit = None
     if any(orders):
-        if dtype.kind != "f":
-            return _unsupported(selection, operation)
         if not (
-            dtype == a.dtype
+            dtype.kind == "f"
+            and dtype == a.dtype
             and sum(orders) == 1
             and ordered
             and boundary in ("reflect", "nearest")
@@ -763,7 +799,10 @@ def gaussian(a, sigma, dask, kwargs):
             operation = "gaussian_derivative"
             # Reserve room for derivative gain at small scales and repeated
             # typed stores. Zero scales are skipped, as in ndimage.
-            limit = float(np.finfo(dtype).max) / 4
+            # Integer destinations retain signed Float64 partials and only
+            # round and saturate on the final store.
+            precision = np.float64 if dtype.kind in "iu" else dtype
+            limit = float(np.finfo(precision).max) / 4
             for scale, order in zip(sigmas, orders):
                 if order and scale > 1e-15:
                     limit *= (min(1.0, scale) / 4) ** order
@@ -771,7 +810,7 @@ def gaussian(a, sigma, dask, kwargs):
                 return _unsupported(selection, operation)
             if "constant" in modes and abs(float(cval)) > limit:
                 return _unsupported(selection, operation)
-    if "constant" in modes:
+    if "constant" in modes and not (any(orders) and dtype.kind in "iu"):
         # Rust saturates integer stores. SciPy may wrap an out-of-range constant.
         limits = np.iinfo(dtype) if dtype.kind in "iu" else np.finfo(dtype)
         if not limits.min <= cval <= limits.max:

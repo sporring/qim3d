@@ -23,7 +23,16 @@ def _binding(operation, src, *, valid=True, order=None):
             and src.dtype in (np.int32, np.intp)
         )
     else:
-        eligible = cp._volume(src, False, integer64=True)
+        eligible = cp._scalar_image(src, integer64=True) and (
+            cp._dense(src)
+            or (
+                order is not None
+                and src.flags.aligned
+                and src.dtype.isnative
+                and src.dtype.metadata is None
+                and min(src.strides) > 0
+            )
+        )
         if eligible and cp._integer64(src.dtype):
             wide_pixels = True
             eligible = operation in ("label", "distance_transform_edt") or (
@@ -51,6 +60,17 @@ def _binding(operation, src, *, valid=True, order=None):
     ):
         cp._unsupported(selection, operation)
         return None
+    if order is not None and not cp._dense(src):
+        # Validate ownership and reachable bytes before even a float reduction.
+        # Let the binding perform the same check at the actual borrow.
+        if not hasattr(adapter, "_sampling_storage"):
+            cp._unsupported(selection, operation)
+            return None
+        try:
+            adapter._sampling_storage(src, src.dtype, src.shape)
+        except ValueError:
+            cp._unsupported(selection, operation)
+            return None
     if wide_pixels and operation in ("stretch", "shear3d"):
         # Skip the direct geometry plan. Both callers already construct
         # explicit coordinates for map_coordinates when no plan is used.
@@ -148,7 +168,7 @@ def _apply(operation, src, plan):
 
 
 def _zoom_shape(src, zoom):
-    if not cp._dense(src) or src.ndim not in (2, 3):
+    if type(src) is not np.ndarray or src.ndim not in (2, 3):
         return None
     if isinstance(zoom, (int, float, np.integer, np.floating)):
         zoom = (zoom,) * src.ndim
@@ -272,14 +292,15 @@ def _coordinates_supported(adapter, src, coords, order, mode, owned):
     return True
 
 
-def map_coordinates(src, coords, order, mode="constant", *, owned=False):
+def map_coordinates(src, coords, order, mode="constant", *, owned=False, out=None):
     binding = _binding(
         "map_coordinates", src, order=order, valid=mode in ("constant", "nearest")
     )
     if binding is not None:
         adapter, lib = binding
         if _coordinates_supported(adapter, src, coords, order, mode, owned):
-            out = np.empty(coords.shape[1:], src.dtype)
+            if out is None:
+                out = np.empty(coords.shape[1:], src.dtype)
             result = adapter.sample_into(
                 lib, src, coords, order, mode, 0, out, **_prefilter(order)
             )
@@ -287,7 +308,7 @@ def map_coordinates(src, coords, order, mode="constant", *, owned=False):
         cp._unsupported(cp.backend(), "map_coordinates")
     from scipy import ndimage
 
-    return ndimage.map_coordinates(src, coords, order=order, mode=mode)
+    return ndimage.map_coordinates(src, coords, order=order, mode=mode, output=out)
 
 
 def stretch(src, shape, order):
