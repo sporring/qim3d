@@ -36,6 +36,16 @@ def _has_round_two(adapter):
     )
 
 
+def _integer64(dtype):
+    return dtype in (np.int64, np.uint64)
+
+
+def _has_integer64(adapter, dtype):
+    # The array revision stayed at 2. load_matched validates all exports
+    # for the adapter's operation-specific selection types.
+    return dtype in getattr(adapter, "_SELECT_TYPES", ())
+
+
 @lru_cache(maxsize=1)
 def _load(path):
     if not path:
@@ -217,6 +227,8 @@ def _dispatch(
     adapter, lib = _binding(selection, operation)
     if lib is None:
         return NotImplemented
+    if _integer64(src.dtype) and not _has_integer64(adapter, src.dtype):
+        return _unsupported(selection, operation)
     if revision2 and not _has_round_two(adapter):
         return _unsupported(selection, operation)
     spatial = hasattr(adapter, "label_into")
@@ -322,6 +334,14 @@ def _threshold_level(dtype, level):
     if dtype.kind == "b":
         if type(level) in (bool, int) and level in (0, 1):
             return level
+    elif _integer64(dtype):
+        # A floating level changes NumPy comparison semantics above 2**53.
+        if type(level) is int or (
+            isinstance(level, np.integer) and level.dtype.kind in "iu"
+        ):
+            limits = np.iinfo(dtype)
+            if limits.min <= int(level) <= limits.max:
+                return int(level)
     elif dtype.kind in "iu" and dtype.itemsize <= 4:
         # Integer histogram estimators return Python floats. Keep the public
         # parameter intact and convert only an exactly integral level.
@@ -380,7 +400,7 @@ def _output_dtype(a, out):
 _MODES = ("reflect", "nearest", "constant", "mirror", "wrap")
 
 
-def _volume(a, dask):
+def _volume(a, dask, *, integer64=False):
     return (
         dask is False
         and _dense(a)
@@ -388,6 +408,7 @@ def _volume(a, dask):
         and a.size > 0
         and (
             (a.dtype.kind in "biu" and a.itemsize <= 4)
+            or (integer64 and _integer64(a.dtype))
             or a.dtype in (np.float32, np.float64)
         )
     )
@@ -461,7 +482,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     if not (
         kwargs.keys() <= {"mode", "origin", "output", "cval", "axes", "structure"}
         and ("structure" not in kwargs or grey)
-        and _volume(a, dask)
+        and _volume(a, dask, integer64=operation in ("minimum", "maximum", "median"))
         and (size is None) != (footprint is None)
     ):
         return _unsupported(selection, operation)
@@ -531,6 +552,9 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
                 mode="zero" if boundary == "constant" else "reflect",
             )
 
+    # Only the centered, same-dtype volume calls above accept 64-bit pixels.
+    if _integer64(a.dtype):
+        return _unsupported(selection, operation)
     if footprint is not None:
         if not (
             type(footprint) is np.ndarray

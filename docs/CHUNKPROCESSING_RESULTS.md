@@ -1,5 +1,133 @@
 # ChunkProcessing experiment
 
+## Exact Int64 and UInt64 pixels
+
+On 21 December 2026, compared the public functions at qim3d `6bebbc4`
+with this integration over `54d080c` using ChunkProcessing `1b2cb73`.
+Apple M1, macOS arm64, one worker, Python 3.12.16, NumPy 2.5.5 and
+SciPy 1.18.1. The [spatial benchmark](../scripts/benchmark_spatial.py)
+uses `--integer64` with the [original modules](CHUNKPROCESSING.md#local-reproduction-and-status).
+Each speedup divides the original median by the required-native median
+over ten alternating rounds after two warm-ups. Each candidate made one
+verified native call. Timings include output allocation.
+
+| Public call | Int64 | UInt64 | Int64 warm-ups | UInt64 warm-ups | Traced peak MiB, original → native |
+|---|---:|---:|---:|---:|---:|
+| Threshold > 32768 | 0.90× | 0.90× | 1.33 / 0.86 | 0.90 / 0.88 | 0.75 → 0.75 |
+| Minimum 3³ | 17.65× | 19.04× | 18.26 / 19.35 | 13.71 / 18.38 | 6.00 → 6.00 |
+| Maximum 3³ | 18.79× | 19.44× | 15.91 / 15.33 | 19.47 / 15.71 | 6.00 → 6.00 |
+| Median 3³ | 2.49× | 2.37× | 2.43 / 2.38 | 2.39 / 2.32 | 6.00 → 6.00 |
+| Connected components | 3.05× | 3.35× | 3.58 / 3.60 | 2.47 / 3.17 | 3.02 → 4.50 |
+| Random 96 × 128 slice | 1.91× | 1.87× | 1.84 / 1.77 | 1.98 / 1.85 | 2.42 → 0.42 |
+
+Both dtypes used the same read-only 64 × 96 × 128 inputs. The filter
+and slice data span 0–65535 (seed 20261220), the slice uses seed 42
+and labeling uses separated blocks of ones. Every output matched
+exactly. These inputs also fit the original backend's floating
+intermediates. The [precision tests](../tests/operations/test_chunkprocessing_spatial.py)
+use independent expectations near the integer limits, including exact
+rational arithmetic for an oblique slice.
+
+Threshold remained faster in NumPy. Both paths write a single Boolean
+array. The labeler trades a predictable UInt32 parent buffer for speed
+on this sparse fixture. The peak measures a separate warm call using
+`tracemalloc` including output and Python-visible scratch, excluding inputs
+and untraced native allocations. Results apply to this machine and input
+distribution. See [eligibility and the public regression audit](CHUNKPROCESSING_REMAINING.md#issue-8-integration).
+
+## Batched symmetric eigensystems
+
+**Keep the current selection.** On 21 December 2026 the new standalone
+solver saved memory and improved Float32 eigenpair accuracy, but slowed
+both structure-tensor calls. The existing fused plan used the least memory.
+The [next request](CHUNKPROCESSING_REQUIREMENTS.md#delivered-analysis-and-remaining-tensor-work)
+is to profile the faster root calculation inside the fused plan, where
+it can reuse the six accumulation buffers and compute the roots once.
+
+Speedup is original qim3d time divided by candidate time. The batched
+experiment retains the original derivative and integration stages.
+The fused path is the existing `require` mode. Peaks include newly
+allocated outputs and temporary arrays. Columns with three numbers
+give original, batched and fused in that order.
+
+| Z × Y × X | Output | Median ms | Batched speedup | Fused speedup | Peak traced MiB |
+|---|---|---:|---:|---:|---:|
+| 48 × 64 × 96 | Smallest, noise off | 76 / 100 / 135 | 0.77× | 0.57× | 18.28 / 13.50 / 6.87 |
+| 48 × 64 × 96 | Full, noise off | 77 / 96 / 136 | 0.80× | 0.56× | 25.03 / 20.25 / 13.62 |
+| 48 × 64 × 96 | Default | 96 / — / 147 | — | 0.65× | 38.53 / — / 15.99 |
+| 64 × 96 × 128 | Smallest, noise off | 432 / 486 / 538 | 0.89× | 0.80× | 48.75 / 36.00 / 18.24 |
+| 64 × 96 × 128 | Full, noise off | 272 / 391 / 427 | 0.69× | 0.64× | 66.75 / 54.00 / 36.24 |
+| 64 × 96 × 128 | Default | 272 / — / 397 | — | 0.69× | 102.75 / — / 42.47 |
+
+The default seeded noise promotes input to Float64. Only Float32 is
+available for the standalone batched calls. With six existing Float32
+fields, solving for all values and one direction required two native
+calls and two root calculations. Solver-only speedups were 0.26–0.27×
+against `structure_tensor.eig_special_3d`. The one-call full system
+achieved 0.35–0.36×. StackProcessing's F# loop has a different baseline.
+The new solver avoids the reference solver's scratch, but both need
+six live input fields in addition to the results. The fused plan
+uses the outputs to accumulate those fields.
+
+### Accuracy and other uses
+
+For identical Float32 fields, the batched eigenpairs passed the
+[matrix checks](CHUNKPROCESSING.md#batched-eigensolver-experiment)
+against Float64 LAPACK. On the smaller random volume the maximum
+direction error up to sign was 5.01e−8 or less for separated roots.
+The fused calculation's independently rounded fields gave a maximum
+direction difference of 1.96e−4 near clustered roots, below 7e−6 for
+well-separated roots. Its maximum scaled residual was below 2.7e−7.
+
+An independent check of all three eigenvectors used the maximum
+absolute component of Av − λv divided by the largest absolute matrix
+entry at each voxel. The table gives the worst residual on the same
+fields with noise disabled. The original solver can lose accuracy even
+when it returns finite vectors. Timings compare the same mathematical
+task with different numerical behavior.
+
+| Float32 input | Original | Batched |
+|---|---:|---:|
+| 48 × 64 × 96 random volume | 0.137 | 5.96e−8 |
+| First 48 × 64 × 96 samples of `fibers_150x150x150` | 0.212 | 9.18e−8 |
+| 7 × 13 × 17 ramp along X | All 4,641 vectors nonfinite | 0 |
+
+The ramp has a repeated eigenspace. Its finite basis does not establish a
+unique orientation. Even away from ties the two sign conventions differ.
+The private centered Hessian can feed these kernels directly using the
+[corrected component mapping](CHUNKPROCESSING_REQUIREMENTS.md#delivered-analysis-and-remaining-tensor-work).
+No other existing qim3d operation solves symmetric 3 × 3 systems.
+The visualization functions consume existing eigenpairs.
+
+Prepared dense histogram equalization at this pin is ordered rank
+replay for 8- and 16-bit integers. Equal intensities can receive
+different outputs. There is no matching Python binding or current
+qim3d equalization operation. Histogram plots need counts, and
+intensity rescaling needs a consistent mapping for each input value.
+Neither is a candidate for this kernel.
+
+### Reproduction
+
+Apple M1, macOS arm64, one worker, Python 3.12, NumPy 2.5.5, SciPy
+1.18.1 and structure-tensor 0.3.4. Use the [local build steps](CHUNKPROCESSING.md#local-reproduction-and-status)
+with an isolated checkout of ChunkProcessing `a6a1ef9` and qim3d
+`54d080c` plus this [benchmark](../scripts/benchmark_tensor_eigen.py).
+The input is standard normal Float32, seed 42, σ = 1 and ρ = 6.
+The [measurements](chunkprocessing-tensor-eigen.csv) include two
+warm-ups, the median of ten calls with alternating order and a separate
+warm `tracemalloc` peak. The peak excludes input data and untraced native
+allocations. The larger run had variable system load, especially during
+the smallest-direction case. Compare routes within each case.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+git show 6bebbc4:qim3d/processing/_structure_tensor.py > "$out/tensor.py"
+python -B -m scripts.benchmark_tensor_eigen "$out/tensor.py"
+python -B -m scripts.benchmark_tensor_eigen "$out/tensor.py" --shape 64 96 128
+QIM3D_TEST_NATIVE=1 python -B -m pytest -q tests/processing
+```
+
 ## Whole-array revision 2 · 21 December 2026
 
 Compared the original public qim3d functions from `6bebbc4` with

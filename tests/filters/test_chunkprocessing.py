@@ -127,8 +127,8 @@ def test_layouts(fallback, volume, tmp_path):
         volume[::-1],
         volume.T,
         volume.astype(volume.dtype.newbyteorder("S")),
-        volume.astype(np.uint64),
-        volume.astype(np.int64),
+        volume.astype(np.uint64).T,
+        volume.astype(np.int64)[::-1],
         volume.view(np.recarray),
         volume[None, None],
     ):
@@ -278,6 +278,56 @@ def test_float_promotion_and_special_values(monkeypatch):
         filters.gaussian(np.full((3, 5), np.finfo(np.float64).max), 1)
 
 
+@pytest.mark.parametrize("dtype", [np.int64, np.uint64])
+def test_integer64_legacy_binding(volume, monkeypatch, dtype):
+    from qim3d import _spatial
+    from qim3d.filters import _chunkprocessing as cp
+
+    # Revision 2 predates the operation-specific 64-bit pixel support.
+    older = SimpleNamespace(ARRAY_FILTER_REVISION=2, load_matched=None, label_into=None)
+    monkeypatch.setattr(cp, "_load", lambda path: (older, object()))
+    a = volume.astype(dtype)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    np.testing.assert_array_equal(filters.Threshold(42)(a), a > 42, strict=True)
+    for src in (a, a[0]):
+        for name in ("maximum", "minimum", "median", "gaussian"):
+            expected = getattr(ndimage, name + "_filter")(src, 3)
+            np.testing.assert_array_equal(
+                getattr(filters, name)(src, 3), expected, strict=True
+            )
+        np.testing.assert_array_equal(_spatial.label(src)[0], ndimage.label(src)[0])
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    for fn in (filters.Threshold(42), filters.Maximum(3), _spatial.label):
+        with pytest.raises(NotImplementedError):
+            fn(a)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.uint64])
+def test_integer64_unsupported(fallback, volume, monkeypatch, dtype):
+    from qim3d import _spatial
+
+    a = volume.astype(dtype)
+    for level in (True, 1.0, 0.5, np.iinfo(dtype).max + 1):
+        np.testing.assert_array_equal(
+            filters.Threshold(level)(a), a > level, strict=True
+        )
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    for fn in (
+        filters.Threshold(1.0),
+        filters.Threshold(True),
+        filters.Gaussian(1),
+        filters.Maximum(5),
+        filters.Minimum(3, mode="wrap"),
+        filters.Median(2),
+        filters.Maximum(3, output=np.float64),
+        filters.Median(3, origin=1),
+        lambda x: _spatial.map_coordinates(x, np.zeros((3, 1)), 3),
+        lambda x: _spatial.zoom(x, 2, order=1),
+    ):
+        with pytest.raises(NotImplementedError):
+            fn(a)
+
+
 def test_unsupported_integer_sobel(volume, monkeypatch):
     volume = volume.astype(np.int64)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
@@ -290,7 +340,7 @@ def test_unsupported_integer_sobel(volume, monkeypatch):
 
 def test_2d_fallback(fallback, volume):
     image = volume[0]
-    for src in (image.T, image[::-1], image[:, ::2], image.astype(np.int64)):
+    for src in (image.T, image[::-1], image[:, ::2], image.astype(np.int64).T):
         for name in ("maximum", "minimum", "median", "gaussian"):
             expected = getattr(ndimage, name + "_filter")(src, 3)
             np.testing.assert_array_equal(

@@ -193,8 +193,10 @@ def shear3d(
 
     This function displaces voxels along one axis based on their position along another axis. It essentially "slides" the slices of the volume relative to each other. This is useful for data augmentation (creating variations for training) or correcting geometric distortions (e.g., deskewing data acquired from a misaligned stage).
 
-    For nearest and linear interpolation, current ChunkProcessing builds
-    compute the shifts directly without allocating coordinate grids.
+    For nearest and linear interpolation, ChunkProcessing can compute
+    shifts directly for supported smaller integer and floating types.
+    Int64 and UInt64 use qim3d's coordinate grid and exact native point
+    sampling when available.
 
     The `shift` parameters define the maximum displacement in pixels. The shift is applied linearly from `-shift` at one end of the axis to `+shift` at the other, resulting in a total range of `2 * shift`.
 

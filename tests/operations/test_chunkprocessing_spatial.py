@@ -1,6 +1,7 @@
 """Whole-volume compatibility and opt-in checks against the spatial ABI."""
 
 import os
+from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -422,3 +423,94 @@ def test_integer_spline_half_tie(native):
     src = np.array([[63], [5], [49], [36]], dtype="i1")
     for sign in (-1, 1):
         assert _spatial.zoom(sign * src, 1.3, 2)[2, 0] == sign * 23
+
+
+@pytest.mark.parametrize("dtype,kind", [(np.int64, "i64"), (np.uint64, "u64")])
+@pytest.mark.parametrize("rank", [2, 3])
+def test_integer64_objects(native, dtype, kind, rank):
+    from qim3d import _spatial
+
+    _, lib = native
+    low, high = np.iinfo(dtype).min, np.iinfo(dtype).max
+    src = np.array([[low or high, 0, high, 0, 0], [1, 2**53 + 1, 1, 0, high]], dtype)
+    if rank == 3:
+        src = src[None]
+    src.flags.writeable = False
+    for conn in range(1, rank + 1):
+        symbol = "cp_v1_label_" + kind
+        with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+            labels, count = _spatial.label(src, conn)
+            spy.assert_called_once()
+            assert spy.call_args.args[3] == src.ctypes.data
+        assert count == 2
+        expected = np.array([[1, 0, 1, 0, 0], [1, 1, 1, 0, 2]], np.int32).reshape(
+            src.shape
+        )
+        np.testing.assert_array_equal(labels, expected, strict=True)
+    symbol = "cp_v1_edt_" + kind
+    with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+        distances = _spatial.distance_transform_edt(src)
+        spy.assert_called_once()
+        assert spy.call_args.args[3] == src.ctypes.data
+    np.testing.assert_array_equal(
+        distances, ndimage.distance_transform_edt(src != 0), strict=True
+    )
+
+
+@pytest.mark.parametrize("dtype,kind", [(np.int64, "i64"), (np.uint64, "u64")])
+def test_integer64_sampling(native, dtype, kind):
+    from qim3d import _spatial
+
+    _, lib = native
+    low, high = np.iinfo(dtype).min, np.iinfo(dtype).max
+    src = np.array([[high - 1, high], [low, high]], dtype)
+    src.flags.writeable = False
+    coords = np.array(
+        [[0, 0, 0, 0, 1, 1], [-0.01, np.nextafter(0.5, 0), 0.5, 1, 0.5, 2]]
+    )
+    coords.flags.writeable = False
+    symbol = "cp_v1_sample_" + kind
+    for order in (0, 1):
+        # The signed midpoint is -0.5. The unsigned one is 2**63 - 0.5.
+        middle = high if order == 0 else (-1 if low else 2**63)
+        for mode in ("constant", "nearest"):
+            with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+                out = _spatial.map_coordinates(src, coords, order, mode)
+                spy.assert_called_once()
+                args = spy.call_args.args
+                assert args[3] == src.ctypes.data and args[8] == out.ctypes.data
+                assert args[-2:] == tuple(row.ctypes.data for row in coords)
+            edges = (0, 0) if mode == "constant" else (high - 1, high)
+            assert out.dtype == dtype
+            assert out.tolist() == [edges[0], high - 1, high, high, middle, edges[1]]
+    vol = np.broadcast_to(src, (3, 2, 2)).copy()
+    np.testing.assert_array_equal(operations.stretch(vol, order=1), vol, strict=True)
+    np.testing.assert_array_equal(operations.shear3d(vol, order=0), vol, strict=True)
+
+
+@pytest.mark.parametrize("dtype,offset", [(np.int64, -(2**60)), (np.uint64, 2**63)])
+def test_integer64_oblique_slice(native, monkeypatch, dtype, offset):
+    from qim3d import _spatial
+
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    src = np.arange(1000, dtype=dtype).reshape(10, 10, 10) + offset
+    src.flags.writeable = False
+    with patch.object(
+        _spatial, "map_coordinates", wraps=_spatial.map_coordinates
+    ) as sample:
+        result = operations.get_random_slice(src, width=5, length=8, seed=0)
+    sample.assert_called_once()
+    assert sample.call_args.args[0] is src
+    coords = sample.call_args.args[1]
+    # Linear interpolation of this affine ramp has a closed form. Evaluate
+    # the exact binary coordinates and round only after summing all axes.
+    expected = np.zeros((5, 8), dtype)
+    for i, j in np.ndindex(expected.shape):
+        z, y, x = map(Fraction.from_float, coords[:, i, j])
+        if all(0 <= c <= 9 for c in (z, y, x)):
+            value = offset + 100 * z + 10 * y + x
+            expected[i, j] = int(
+                value + (Fraction(1, 2) if value >= 0 else Fraction(-1, 2))
+            )
+    assert expected.any()
+    np.testing.assert_array_equal(result, expected, strict=True)

@@ -553,8 +553,9 @@ def median(
     slower than ChunkProcessing's standalone zero padding, but preserves
     SciPy's edge values without allocating a padded image. Use
     `mode="constant", cval=0` only if exterior samples should count as zeros.
-    Revision 2 can write an integer median directly into Float32 or
-    Float64 output after selecting the value in source precision.
+    For integers up to 32 bits, revision 2 can write a median directly
+    into Float32 or Float64 output. For Int64 and UInt64, the centered
+    odd-size native path selects and stores the exact integer sample.
 
     This non-linear filter replaces each voxel with the median value of its neighbors. Unlike Gaussian blurring, which can fuzzy boundaries, the median filter is particularly effective at despeckling images (removing isolated bright or dark outliers) without blurring sharp transitions or structural details. It supports both standard in-memory processing and parallelized execution via Dask for large datasets.
 
@@ -620,8 +621,10 @@ def maximum(
 
     qim3d keeps reflected edges by default. ChunkProcessing uses separable
     passes for dense rectangles with a side longer than three or with
-    one boundary mode per selected axis. Revision 2 can write integer
-    extrema directly into Float32 or Float64 output.
+    one boundary mode per selected axis. Revision 2 can write extrema
+    from integers up to 32 bits directly into Float32 or Float64 output.
+    The centered size-three native path preserves all Int64 and UInt64
+    bits when the output dtype matches the input.
 
     This operation replaces the value of each voxel with the maximum value found within its defined neighborhood. It results in the expansion (dilation) of bright regions and the erosion of dark regions. It is commonly used for finding local peaks, reducing salt noise (dark spots in bright regions), or as the first step in morphological gradients.
 
@@ -683,8 +686,10 @@ def minimum(
 
     qim3d keeps reflected edges by default. ChunkProcessing uses separable
     passes for dense rectangles with a side longer than three or with
-    one boundary mode per selected axis. Revision 2 can write integer
-    extrema directly into Float32 or Float64 output.
+    one boundary mode per selected axis. Revision 2 can write extrema
+    from integers up to 32 bits directly into Float32 or Float64 output.
+    The centered size-three native path preserves all Int64 and UInt64
+    bits when the output dtype matches the input.
 
     This operation replaces the value of each voxel with the minimum value found within its defined neighborhood. It results in the erosion of bright regions and the expansion (dilation) of dark regions. It is commonly used to remove salt noise (isolated bright pixels), darken the overall image, or separate touching objects in bright foregrounds.
 

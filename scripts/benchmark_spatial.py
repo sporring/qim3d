@@ -39,6 +39,9 @@ def main():
     parser.add_argument(
         "--round-two", action="store_true", help="Benchmark whole-array revision 2"
     )
+    parser.add_argument(
+        "--integer64", action="store_true", help="Benchmark exact 64-bit pixel paths"
+    )
     args = parser.parse_args()
 
     def original(module, name):
@@ -72,9 +75,12 @@ def main():
             if isinstance(expected, tuple):
                 assert actual[1] == expected[1]
                 actual, expected = actual[0], expected[0]
-            np.testing.assert_allclose(
-                actual, expected, rtol=tol, atol=tol, strict=True
-            )
+            if tol:
+                np.testing.assert_allclose(
+                    actual, expected, rtol=tol, atol=tol, strict=True
+                )
+            else:
+                np.testing.assert_array_equal(actual, expected, strict=True)
         timings = sample([("original", control, 1), ("native", native, 1)])
         old, new = timings["original"], timings["native"]
         speedup = median(old[2:]) / median(new[2:])
@@ -83,6 +89,45 @@ def main():
             f"warm-up ratios {old[0] / new[0]:.2f}/{old[1] / new[1]:.2f}",
             flush=True,
         )
+
+    if args.integer64:
+        # Use values also representable by the historical floating intermediates.
+        old_threshold = original("common_filter_methods", "Threshold")(32768)
+        new_threshold = filters.Threshold(32768)
+        old_slice = original("slicing_operations", "get_random_slice")
+        old_cc = original("connected_components", "connected_components")
+        for dtype, kind in [(np.int64, "i64"), (np.uint64, "u64")]:
+            src = a.astype(dtype)
+            objects = mask.astype(dtype)
+            src.flags.writeable = objects.flags.writeable = False
+            compare(
+                f"threshold {kind}",
+                lambda: old_threshold(src),
+                lambda: new_threshold(src),
+                f"threshold_array_{kind}",
+            )
+            for name in ("minimum", "maximum", "median"):
+                old = original("common_filter_methods", name)
+                new = getattr(filters, name)
+                compare(
+                    f"{name} {kind}",
+                    lambda: old(src, 3),
+                    lambda: new(src, 3),
+                    f"{name}_volume_{kind}",
+                )
+            compare(
+                f"label {kind}",
+                lambda: old_cc(objects).labels,
+                lambda: segmentation.connected_components(objects).labels,
+                f"label_{kind}",
+            )
+            compare(
+                f"slice {kind}",
+                lambda: old_slice(src, 96, 128, seed=42),
+                lambda: operations.get_random_slice(src, 96, 128, seed=42),
+                f"sample_{kind}",
+            )
+        return
 
     if args.round_two:
         u32 = rng.integers(2**32, size=a.shape, dtype="u4")

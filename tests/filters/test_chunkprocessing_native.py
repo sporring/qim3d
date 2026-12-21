@@ -1106,3 +1106,39 @@ def test_revision_two_limits(native):
         filters.gaussian(src, 1e-12, axes=0, order=6, output=np.float32)
     with pytest.raises(NotImplementedError):
         filters.minimum(src, 3, mode=("wrap",))
+
+
+@pytest.mark.parametrize("dtype,kind", [(np.int64, "i64"), (np.uint64, "u64")])
+@pytest.mark.parametrize("shape", [(1, 5), (1, 1, 5)])
+def test_exact_integer64_selection(native, dtype, kind, shape):
+    _, lib = native
+    lo, hi = np.iinfo(dtype).min, np.iinfo(dtype).max
+    b = 2**53
+    src = np.array([lo, b + 1, b, hi, hi - 1], dtype).reshape(shape)
+    src.flags.writeable = False
+    before = src.copy()
+    symbol = "cp_v1_threshold_array_" + kind
+    for level in (lo, b, dtype(b + 1), dtype(hi - 1), hi):
+        with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+            mask = filters.Threshold(level)(src)
+            spy.assert_called_once_with(
+                src.ctypes.data, src.size, int(level), 0, mask.ctypes.data, src.size
+            )
+        np.testing.assert_array_equal(mask, src > level, strict=True)
+        assert mask.view("u1").max() <= 1
+
+    # Exact rank expectations, independent of SciPy's floating conversions.
+    for op, expected in [
+        ("minimum", [lo, lo, b, b, hi - 1]),
+        ("maximum", [b + 1, b + 1, hi, hi, hi]),
+        ("median", [lo, b, b + 1, hi - 1, hi - 1]),
+    ]:
+        out = np.empty_like(src)
+        symbol = f"cp_v1_{op}_volume_{kind}"
+        with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+            assert getattr(filters, op.title())(3, output=out)(src) is out
+            spy.assert_called_once()
+            assert spy.call_args.args[3] == src.ctypes.data
+            assert spy.call_args.args[7 if op == "median" else 5] == out.ctypes.data
+        assert out.ravel().tolist() == expected
+    np.testing.assert_array_equal(src, before, strict=True)

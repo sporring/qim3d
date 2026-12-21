@@ -8,6 +8,12 @@ qim3d `d2d9cc0` plus this integration against ChunkProcessing `0fffbca`.
 See [results](CHUNKPROCESSING_RESULTS.md). This document retains the
 broader inventory, earlier observations and longer-term proposals.
 
+Issue #8 is integrated at ChunkProcessing `1b2cb73`. See the
+[64-bit pixel contract](CHUNKPROCESSING.md#exact-int64-and-uint64-pixels)
+for the exact selection, classification and point-sampling calls.
+The 101-test public regression subset now passes in both modes.
+No new sparse histogram or comparison binding is needed for qim3d.
+
 Keep StackProcessing's storage, scheduling, numerical conventions and
 existing .NET calls intact. Implement the native work in ChunkProcessing.
 qim3d will own dispatch, validation, defaults, classes, metadata, saved
@@ -629,6 +635,28 @@ runs privately. Preserve the existing shared smoothing and bounded
 workspace for centered methods. Keep the XYZ vector components and
 eigenvector-first public basis. Internal product order is private.
 
+**P1 · Correct the Hessian example in the batched eigen documentation.**
+At `a6a1ef9` update `spec/operations/batched-eigen.md`, `docs/API.md`
+and the `symmetric_eigensystem3_into` docstring in
+`bindings/python/chunkprocessing.py`. The current example interchanges
+XZ and YY. Keep both storage layouts and pass these six views
+
+```python
+# hessian_into writes ZZ, ZY, ZX, YY, YX, XX.
+fields = tuple(hessian[i] for i in (5, 4, 2, 3, 1, 0))
+# symmetric_eigensystem3_into reads XX, XY, XZ, YY, YZ, ZZ.
+cp.symmetric_eigensystem3_into(fields, out)
+```
+
+Check with a non-diagonal asymmetric-in-space fixture where XZ differs
+from YY. Compare eigenvalues with Float64 LAPACK in ZYX and test the
+XYZ vectors after reversing their three coordinates. The
+[qim3d regression](../tests/processing/test_chunkprocessing_analysis.py)
+uses a 13 × 19 × 23 normal Float32 volume, seed 42, sigma 1. The maximum
+eigenvalue error divided by each matrix's largest absolute entry fell
+from 1.8954 with `tuple(reversed(hessian))` to 1.03e−7 with this mapping.
+No binding or storage change is required.
+
 **P2 · Tensor performance and degenerate cases.** Keep
 `plan.apply_into(src, values, vectors, work=None)` on borrowed Float32/64
 ZYX inputs with separate output components, ascending eigenvalues and
@@ -641,6 +669,19 @@ For ties and zero components document how to obtain structure-tensor
 can contain NaNs where Rust returns a finite basis. Benchmark against
 original qim3d including output allocation. Automatic dispatch remains
 on the reference path because of these differences and current timing.
+
+Investigate the new cubic solver with Jacobi fallback **inside**
+`array_filters/analysis.rs` at `Analysis::finish` (the per-voxel
+`dense_eigen3` call). The existing six accumulation destinations are
+already in XX, XY, XZ, YY, YZ, ZZ order. Load one matrix before overwriting
+its slots. Solve once for the three values and compute only the requested
+rows. Preserve the current tensor plan's ascending order, sign convention,
+nearest edges and five-plane sampled workspace. Support Float32 and
+Float64 without narrowing. The default seeded qim3d path uses Float64.
+Check clustered roots, near-isotropic and rank-one cases with residuals
+and subspace projectors. Profile integration separately and compare
+the whole operation with [the consumer benchmark](CHUNKPROCESSING_RESULTS.md#batched-symmetric-eigensystems).
+Keep the standalone StackProcessing APIs unchanged.
 
 ## P2 · Global segmentation and thickness
 

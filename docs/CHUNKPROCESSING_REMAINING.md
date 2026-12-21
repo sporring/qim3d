@@ -1,11 +1,10 @@
 # What remains in the ChunkProcessing migration?
 
 **Keep the direct SciPy dependency for now.** All 18 original ndimage
-functions have a replacement for at least one input class. Ordinary calls
-still reach SciPy, including arrays with NumPy’s default integer dtype on
-64-bit hosts. The next step is
-to cover Int64 labeling and linear slice sampling and to decide which
-unsupported inputs qim3d promises to handle without SciPy.
+functions have a replacement for at least one input class. Int64 labeling
+and linear slice sampling now run natively. The next step is to define
+which inputs qim3d promises to handle without SciPy, including unsupported
+layouts, exceptional floating-point inputs and integer Gaussian derivatives.
 
 This is the active handover for the [broader inventory](CHUNKPROCESSING_REQUIREMENTS.md).
 It covers image processing performed directly by qim3d. Dependencies of
@@ -13,7 +12,29 @@ other packages, user-supplied pipeline callbacks and new public APIs are
 outside the removal decision. Keep whole-array calls and the current
 Dask scheduling model. No streaming interface is requested.
 
-## Audit evidence · 21 December 2026
+## Issue 8 integration
+
+On 21 December 2026, tested qim3d `54d080c` plus the current changes with the release build
+and matched adapter from ChunkProcessing `1b2cb73`. On the unchanged
+101-test public subset, original passed before integration. Before
+changing dispatch, the new library alone reproduced the nine direct
+fallbacks and strict failures in the earlier audit below.
+
+| After integration | Passed | Direct SciPy imports requested by qim3d |
+|---|---:|---:|
+| Automatic selection | 101 | 0 |
+| Required native selection | 101 | 0 |
+
+The same import trace covered both runs. The wider filter, morphology,
+operation, segmentation, generation and processing suites passed 378
+tests with native checks enabled. Without the adapter and library,
+138 passed and 240 native checks skipped. All 14 fallback and strict
+checks passed with the previous matched release `a6a1ef9` across seven
+operations and both integer types. The suites overlap. See the
+[operation contract](CHUNKPROCESSING.md#exact-int64-and-uint64-pixels)
+and [speedups](CHUNKPROCESSING_RESULTS.md#exact-int64-and-uint64-pixels).
+
+## Earlier audit evidence · 21 December 2026
 
 Audited qim3d `07874bc` on `chunkProcessingBackend` against a release
 build of ChunkProcessing `1ac3f94`, array revision 2. Used isolated source
@@ -89,7 +110,8 @@ Keep a reference test environment for those comparisons.
 
 ### Whole-array Python coverage
 
-Of 29 names in the pinned Python wrapper's `__all__`, qim3d uses the
+At the earlier `1ac3f94` pin, of 29 names in the Python wrapper's
+`__all__`, qim3d used the
 private equivalents of 18 in ordinary eligible calls, including both names
 for Gaussian smoothing and the label workspace query. Three more are
 experimental (gradient, Hessian and tensor), and `affine_plan` is used by
@@ -103,9 +125,9 @@ aliases and helpers. They measure interface use, not independent algorithms.
 | Gaussian | Typed smoothing, mixed integer to floating smoothing, sampled derivatives through six per selected axis with floating output | A positive order on an integer image defaults to integer output. Also review Boolean images, cross-precision floats, mode aliases, nonfinite values and all-zero mixed smoothing. |
 | Minimum, maximum, median | Scalar and Boolean ranks, integer to floating output, rectangular extrema with one mode per selected axis | Numeric footprints, unsupported dtype pairs, exceptional floats and unusual ranks/layouts still reach the reference. Reject invalid sparse mode tuples before writing. |
 | Sobel and non-flat morphology | Widened integer arithmetic in revision 2 require mode. Auto preserves earlier overflow conventions. | Choose a consistent rollout. Integer heights must be integral and in range. Boolean non-flat structures, fractional integer votes and mixed morphology outputs need a policy. |
-| Segmentation | YX/ZYX markers, boxes and EDT. Public connected components still requires 3D. | Int64/UInt64 source pixels, unsupported views and empty cases. Intp labels and large counts do not confer 64-bit source support. Peak selection and watershed flooding remain in scikit-image. |
+| Segmentation | YX/ZYX labeling and EDT include Int64/UInt64 pixels. Boxes use Int32/Intp labels. Public connected components still requires 3D. | Unsupported views, empty cases and existing label capacity limits. Peak selection and watershed flooding remain in scikit-image. |
 | Generation, mesh, utilities, visualization and OME-Zarr | Six zoom sites and linear rotation of generated blobs. Prefiltered integer and floating splines of orders 2–5 on eligible calls. | Zero-length outputs, Boolean interpolation above order zero, unsupported ranks and views. The private 3D higher-order rotation fallback avoids a full coefficient volume. The current blob caller requests order one. |
-| Slicing and warps | Borrowed Float64 coordinates, direct stretch on compatible endpoints and direct nearest/linear shear | Int64 ramps, strided channels, nonfinite coordinates and unsupported layouts. Higher-order shear can already use native sampling through explicit coordinates. |
+| Slicing and warps | Borrowed Float64 coordinates, including Int64/UInt64 pixels at orders 0 and 1. Direct stretch and shear plans remain limited to earlier types. | Strided channels, nonfinite coordinates, 64-bit integer splines and unsupported layouts. |
 
 ## Upstream issues and priorities
 
@@ -117,7 +139,7 @@ issues. Issue numbers and historical qim3d request IDs are separate.
 
 | Priority | GitHub issue | Consumer acceptance |
 |---|---|---|
-| P1 | [#8 Define exact Int64 and UInt64 pixel support operation by operation](https://github.com/sporring/ChunkProcessing/issues/8) | Include labeling and linear sampling in the scope. Run the 101-test selection above. |
+| Integrated | [#8 Define exact Int64 and UInt64 pixel support operation by operation](https://github.com/sporring/ChunkProcessing/issues/8) | Passed the public subset in both modes. Keep coverage operation-specific. |
 | P1 | [#4 Support matching integer Gaussian derivative destinations with bounded scratch](https://github.com/sporring/ChunkProcessing/issues/4) | Preserve negative partials through smoothing. See request 2. |
 | P1 | [#5 Specify exceptional floating-point behavior across equivalent filter paths](https://github.com/sporring/ChunkProcessing/issues/5) | Check classification and zero sign across fast and general paths. See request 4. |
 | P2 | [#6 Borrow strided NumPy views without channel repacking](https://github.com/sporring/ChunkProcessing/issues/6) | Start with scalar channel reads and stepped crops. See request 6. |
@@ -136,26 +158,27 @@ Python calls with a leading `lib` in the private adapter. Leave scalar
 specialization in ChunkProcessing. Preserve .NET’s canonical UInt8 masks,
 NumPy Boolean destinations and StackProcessing’s storage conventions.
 
-### Int64 and UInt64 acceptance for issue #8
+### Int64 and UInt64 coverage delivered for issue #8
 
-1. **Nonzero classification first.** Extend `label_into(src, connectivity,
+1. **Nonzero classification.** Use `label_into(src, connectivity,
    labels, parents)` for aligned, read-only Int64 and UInt64 YX/ZYX sources.
    Keep compact first-occurrence IDs, existing Int32/Intp output selection,
    parent workspace and 4/8 or 6/18/26 connectivity. Read nonzero directly.
    The same predicate can serve `edt_into(mask, distances, work=None)`.
    Test zero, −1, both endpoints, values above 2⁵³, disconnected islands
    and late bridges. No converted mask or source image.
-2. **Sampling second.** Extend `sample_into(src, coords, order, mode, cval,
+2. **Point sampling.** Use `sample_into(src, coords, order, mode, cval,
    out, *, prefilter=False, work=None)` for matching integer destinations.
-   Start with orders 0 and 1 and constant zero, then nearest exterior.
-   Preserve input bits at exact knots and at order-zero selections. Define
-   linear accumulation, half ties and saturation before broadening it.
+   Use orders 0 and 1 with constant zero or nearest exterior.
+   Preserve input bits at exact knots and at order-zero selections.
+   Linear interpolation rounds once with half ties away from zero.
    Test adjacent values above 2⁵³, opposite extremes, the 10³ ramp with seeded slices,
    negative coordinates and a 5×8 oblique slice. Use a high-precision
    reference. Never cast the full source or pass large IDs through Float64.
-3. For extrema, median and threshold, preserve exact ordering of adjacent
-   64-bit samples. Expose support per operation. Enabling one source type
-   in a global dtype table cannot imply that Gaussian and Sobel support it.
+3. Centered reflected size-three extrema, eligible odd medians and
+   integer thresholds preserve exact ordering of adjacent 64-bit samples.
+   General rank plans, mixed output, Gaussian, Sobel and morphology still
+   need the reference path for these types.
 
 ## Work owned by qim3d
 

@@ -14,6 +14,9 @@ The [FFT assessment and translation benchmarks](CHUNKPROCESSING_FFT.md)
 use a newer matched pair at `14dcd12`. The same selector controls
 `qim3d.processing.estimate_translation`. Its reference implementation uses
 NumPy. Older matched pairs still work for their existing operations.
+The [batched solver checks](CHUNKPROCESSING_RESULTS.md#batched-symmetric-eigensystems)
+use `a6a1ef9`. For the complete native suite use `1b2cb73`, which
+includes these features and [64-bit pixels](#exact-int64-and-uint64-pixels).
 
 ## Numerical decisions
 
@@ -163,7 +166,8 @@ above to the following private calls in `qim3d._spatial`. Keep public
 signatures and defaults unchanged. Borrow nonempty native aligned dense
 C-order NumPy arrays for one synchronous call, including read-only input.
 Keep the final result in qim3d. Allow Boolean, 8/16/32-bit signed and
-unsigned integers and Float32/64. Leave other layouts and types to the
+unsigned integers and Float32/64. For 64-bit integer inputs use the
+[operation-specific subset](#exact-int64-and-uint64-pixels). Leave other layouts and types to the
 reference path. No new streaming or overlap protocol.
 
 * `label(src, connectivity=...)` replaces ndimage.label for 3D watershed
@@ -231,6 +235,40 @@ Automatic UInt8/16 to Float32/64 smoothing is enabled on this release. One line 
 with the existing plane bound for scalar-mode partials. Test destination
 identity, strict dispatch, failures without retry and legacy fallback.
 
+## Exact Int64 and UInt64 pixels
+
+Use the matched `1b2cb73` adapter and library for the following calls.
+The array revision alone does not distinguish this release. Check the
+adapter's wide pixel types after matching its complete export set. Keep
+scalar symbol selection in ChunkProcessing. In auto mode use the reference
+for older releases or unsupported combinations. Require mode must reject
+these before execution. Preserve execution errors without retry.
+
+| qim3d operation | Private binding after the library handle | Supported subset |
+|---|---|---|
+| `filters.Threshold(level)` | `threshold_into(src, level, mask)` | Rank 1–4 including empty. Strict greater than an in-range Python or NumPy integer. Exclude Boolean and floating levels. Write canonical Boolean bytes. |
+| `filters.minimum`, `maximum` and corresponding classes | `minimum_into(src, out)`, `maximum_into(src, out)` | Centered scalar size 3, reflect, all axes, no footprint. No image scratch. |
+| `filters.median` and class | `median_into(src, radius, out, mode=...)` | Existing centered odd scalar fast path (1–63), reflect or constant zero where no logical axis is singleton. One typed neighborhood of scratch over nonsingleton axes. |
+| Labeling and EDT | `label_into(src, connectivity, labels, parents)`, `edt_into(src, distances)` | Read nonzero directly, including negative values. Unchanged label capacity, parent workspace and Float64 distances with line scratch. |
+| Slicing and coordinate warps | `sample_into(src, coords, order, mode, 0, out)` | Finite Float64 coordinates with output rank 1–3. Orders 0 and 1, constant zero or nearest exterior. No prefilter or converted source. |
+
+Use dense native YX or ZYX inputs except where noted. Keep matching
+destinations for selection and sampling, including disjoint supplied
+filter outputs. Preserve the existing coordinate construction for shear
+and stretch. Direct zoom, rotation and affine plans, spline interpolation,
+general neighborhood plans, mixed output, morphology, Gaussian and Sobel
+remain outside this release's 64-bit input contract. Pair comparisons
+stay in NumPy. Sparse histogram replay has no corresponding qim3d call.
+
+Check exact integer ordering at the endpoints and above 2⁵³, since
+SciPy can lose low bits. Nearest selects the higher index at a half.
+Linear interpolation uses the exact binary coordinates and rounds once
+with half ties away from zero. Test both signed and unsigned sources,
+integer knots, clamping, outside zeros, one-ULP neighbors of half ties,
+compact labels, read-only source pointers, destination identity, old
+bindings and unsupported requests. Recheck the public regression subset
+in both modes while recording direct SciPy imports.
+
 ## Operation contracts
 
 Borrow exact NumPy ndarrays in native-endian, aligned, C-contiguous
@@ -248,7 +286,8 @@ Rust receives active lengths and keeps no pointers. No internal worker pool.
 
 ### Whole-array selection
 
-The supported integer types are signed and unsigned 8, 16 and 32 bit.
+The general paths below support signed and unsigned 8, 16 and 32 bits.
+See the [64-bit subset](#exact-int64-and-uint64-pixels) for exact integer selection.
 ChunkProcessing selects each compiled specialization. Use the private
 explicit-handle equivalents of its generic Python functions below.
 The source stays borrowed. Allocate only the final destination and the
@@ -458,6 +497,35 @@ For inputs in [-1,1] use the upstream bound
 |error| ≤ 1e-6 + 1e-6 |Float64 reference| for Float32 rounding.
 This benchmark adds no public API.
 
+### Batched eigensolver experiment
+
+Compare the public structure tensor in original and require modes with
+an isolated benchmark using ChunkProcessing `a6a1ef9`. Keep the original
+sampled derivatives and integration via `structure_tensor_3d`. Its
+Float32 fields are XX, YY, ZZ, XY, XZ, YZ. Pass references 0, 3, 4, 1, 5, 2
+to the symmetric solver. A centered Hessian from the private helper
+uses references 5, 4, 2, 3, 1, 0. Reversing all six as suggested in
+the upstream specification interchanges XZ and YY. Never copy or
+transpose components.
+
+* For all directions use `symmetric_eigensystem3_into(lib, fields, out)`.
+  Supply three value destinations in reverse order followed by the
+  three reversed eigenvector rows, keeping XYZ within each row.
+* For the smallest direction use `symmetric_eigenvalues3_into(lib, fields, out)`
+  and `symmetric_eigenvector3_into(lib, fields, 2, out)`. The six input
+  fields remain live and disjoint from both outputs through both calls.
+* Only test these routes on Float32 with noise disabled. Keep the seeded
+  Float64 default as a separate control. Check every batched result
+  against Float64 symmetric decomposition before timing. Use the upstream
+  3e−6 matrix-scale tolerance for values and residuals and 2e−6 for
+  orthogonality. Compare directions up to sign for gaps above 1e−5
+  of matrix scale with identical fields. The fused plan computes its
+  own fields with slightly different rounding. Apply the existing
+  tensor test's 1% gap rule there and check residuals for all samples.
+  A repeated eigenvalue admits multiple valid bases.
+  Keep the existing public selection until correctness, memory and
+  end-to-end performance justify a switch.
+
 ## Dask and verification
 
 Keep the existing `da.from_array(..., chunks=chunks)` when needed and
@@ -521,12 +589,13 @@ export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 git show 6bebbc4:qim3d/filters/_common_filter_methods.py > "$out/original.py"
 git show 6bebbc4:qim3d/morphology/_common_morphologies.py > "$out/morph.py"
 git show 6bebbc4:qim3d/processing/_structure_tensor.py > "$out/tensor.py"
-for name in operations/_volume_operations segmentation/_connected_components segmentation/_common_segmentation_methods utils/_misc filters/_common_filter_methods morphology/_common_morphologies; do
+for name in operations/_volume_operations operations/_slicing_operations segmentation/_connected_components segmentation/_common_segmentation_methods utils/_misc filters/_common_filter_methods morphology/_common_morphologies; do
     git show "6bebbc4:qim3d/$name.py" > "$out/${name#*/}.py"
 done
 python -B -m scripts.benchmark_spatial "$out"
 python -B -m scripts.benchmark_spatial "$out" --extensions
 python -B -m scripts.benchmark_spatial "$out" --round-two
+python -B -m scripts.benchmark_spatial "$out" --integer64
 python -B -m scripts.benchmark_array_filters "$out/original.py" "$out/morph.py" --original-tensor "$out/tensor.py" > "$out/array-filters.csv"
 python -B -m scripts.benchmark_maximum_calls --filters "$out/original.py" > "$out/filters.csv"
 for run in 1 2 3; do

@@ -285,6 +285,11 @@ def get_random_slice(
     """
     Extracts an arbitrary 2D plane (slice) from the 3D volume at a random orientation and position.
 
+    For dense Int64 and UInt64 volumes, the optional native sampler
+    preserves integer precision above 2⁵³. Linear interpolation rounds
+    once, with half ties away from zero. The SciPy path can differ for
+    large intensities and values close to a rounding boundary.
+
     This function samples a rectangular region from the volume by defining a random plane vector and origin point. It effectively acts as a "virtual camera" placed inside the volume at a random angle. This is particularly useful for data augmentation in machine learning, allowing a model to see the 3D structure from diverse angles rather than just the fixed orthogonal (XY, XZ, YZ) views.
 
     Args:

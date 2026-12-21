@@ -59,6 +59,32 @@ def test_derivatives(native, dtype, tol):
         np.testing.assert_allclose(component, expected, atol=tol, rtol=tol, strict=True)
 
 
+def test_hessian_eigensystem(native):
+    """Map centered ZYX Hessian components to upper-triangular XYZ fields."""
+    adapter, _ = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    a = np.random.default_rng(42).standard_normal((13, 19, 23), dtype="f4")
+    h = np.empty((6, *a.shape), np.float32)
+    cp.hessian(a, 1, h)
+    h.flags.writeable = False
+    fields = tuple(h[i] for i in (5, 4, 2, 3, 1, 0))
+    out = np.empty((12, *a.shape), np.float32)
+    assert adapter.symmetric_eigensystem3_into(native, fields, out) is out
+
+    # Solve independently in ZYX coordinates. Reverse the components of
+    # each XYZ vector to check its direction in the original coordinates.
+    matrix = h[[[0, 1, 2], [1, 3, 4], [2, 4, 5]]].astype(np.float64)
+    expected = np.linalg.eigvalsh(np.moveaxis(matrix, (0, 1), (-2, -1)))
+    values = out[2::-1]
+    vectors = out[3:].reshape(3, 3, *a.shape)[::-1, ::-1]
+    residual = (
+        np.einsum("ij...,kj...->ki...", matrix, vectors) - values[:, None] * vectors
+    )
+    bound = 3e-6 * np.max(np.abs(h), axis=0)
+    assert np.all(np.abs(values - np.moveaxis(expected, -1, 0)) <= bound)
+    assert np.all(np.abs(residual) <= bound)
+    np.testing.assert_allclose(np.linalg.norm(vectors, axis=1), 1, atol=2e-6)
+
+
 @pytest.mark.parametrize("smallest", [True, False])
 @pytest.mark.parametrize("dtype,noise", [("f4", False), ("f8", False), ("u2", True)])
 def test_tensor(native, monkeypatch, smallest, dtype, noise):

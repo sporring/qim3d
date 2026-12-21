@@ -14,6 +14,7 @@ def _binding(operation, src, *, valid=True, order=None):
     selection = cp.backend()
     if selection == "original":
         return None
+    wide_pixels = False
     if operation == "boxes":
         eligible = (
             cp._dense(src)
@@ -22,7 +23,14 @@ def _binding(operation, src, *, valid=True, order=None):
             and src.dtype in (np.int32, np.intp)
         )
     else:
-        eligible = cp._volume(src, False)
+        eligible = cp._volume(src, False, integer64=True)
+        if eligible and cp._integer64(src.dtype):
+            wide_pixels = True
+            eligible = operation in ("label", "distance_transform_edt") or (
+                operation in ("map_coordinates", "stretch", "shear3d")
+                and type(order) is int
+                and order in (0, 1)
+            )
     if order is not None and eligible:
         eligible = type(order) is int and (
             order == 0 or (1 <= order <= 5 and src.dtype.kind != "b")
@@ -37,10 +45,15 @@ def _binding(operation, src, *, valid=True, order=None):
     revision2 = (order is None and src.ndim == 2) or (spline and src.dtype.kind in "iu")
     if (
         not hasattr(adapter, "label_into")
+        or (wide_pixels and not cp._has_integer64(adapter, src.dtype))
         or (spline and not cp._has_extensions(adapter))
         or (revision2 and not cp._has_round_two(adapter))
     ):
         cp._unsupported(selection, operation)
+        return None
+    if wide_pixels and operation in ("stretch", "shear3d"):
+        # Skip the direct geometry plan. Both callers already construct
+        # explicit coordinates for map_coordinates when no plan is used.
         return None
     if order is not None and src.dtype.kind == "f":
         # Conservative headroom for coefficient recursion and spline overshoot.
