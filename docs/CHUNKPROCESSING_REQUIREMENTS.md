@@ -696,8 +696,17 @@ strided arrays and unusual inputs against each supported dependency build.
 Expand one proven combination at a time. The existing whole-volume
 `correlate_into(src, weights, out)` is a private benchmark control with odd
 Float32 taps in supplied order, zero exterior and no pixel scratch. Verify
-[10,20,30] with taps [1,2,3] gives [80,140,80]. There is no current
-public general convolution, FFT or registration requirement in qim3d.
+[10,20,30] with taps [1,2,3] gives [80,140,80].
+
+The real FFT plan at `14dcd12` covers the new Float32
+[translation estimator](CHUNKPROCESSING_FFT.md). No further FFT work
+is needed for removing direct SciPy imports. A possible later improvement
+for CT data is to accept dense read-only UInt8 and UInt16 inputs in
+`plan.forward_into(src, spectrum, work)`. Convert samples to Float32
+within line workspace, preserving the existing packed Complex64 output
+and ownership rules. Compare the spectrum against an explicit Float32
+reference on odd and even widths, check known shifts and verify no
+volume-sized conversion buffer. Keep this optional until measured.
 
 ## Acceptance for every delivery
 

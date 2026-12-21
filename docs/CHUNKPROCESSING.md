@@ -10,6 +10,11 @@ inventory at an earlier pin.
 Use the adapter and library from the same pin. ABI v1 alone does not
 identify the scalar bindings. Earlier benchmarks refer to older releases.
 
+The [FFT assessment and translation benchmarks](CHUNKPROCESSING_FFT.md)
+use a newer matched pair at `14dcd12`. The same selector controls
+`qim3d.processing.estimate_translation`. Its reference implementation uses
+NumPy. Older matched pairs still work for their existing operations.
+
 ## Numerical decisions
 
 For new kernels, prioritize accuracy against an independent mathematical
