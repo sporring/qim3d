@@ -30,6 +30,12 @@ def _has_extensions(adapter):
     return hasattr(adapter, "load_matched")
 
 
+def _has_round_two(adapter):
+    return (
+        _has_extensions(adapter) and getattr(adapter, "ARRAY_FILTER_REVISION", 0) >= 2
+    )
+
+
 @lru_cache(maxsize=1)
 def _load(path):
     if not path:
@@ -205,11 +211,14 @@ def _dispatch(
     plan=None,
     dtype=None,
     limit=None,
+    revision2=False,
     **kwargs,
 ):
     adapter, lib = _binding(selection, operation)
     if lib is None:
         return NotImplemented
+    if revision2 and not _has_round_two(adapter):
+        return _unsupported(selection, operation)
     spatial = hasattr(adapter, "label_into")
     if (
         operation == "gaussian_derivative" or (plan and "structure" in plan)
@@ -239,8 +248,15 @@ def _dispatch(
         return _unsupported(selection, operation)
 
     if plan is not None:
-        if "structure" in plan and not _safe_heights(src, operation, plan):
-            return _unsupported(selection, operation)
+        if "structure" in plan:
+            if (
+                src.dtype.kind in "iu"
+                and selection == "require"
+                and _has_round_two(adapter)
+            ):
+                plan["arithmetic"] = "wide"
+            elif src.dtype == np.uint32 or not _safe_heights(src, operation, plan):
+                return _unsupported(selection, operation)
         params = (src.dtype,) if operation == "median" else (operation, src.dtype)
         try:
             prepared = call(lib, *params, **plan)
@@ -263,7 +279,9 @@ def _dispatch(
         if not _has_analysis_api(adapter):
             return _unsupported(selection, operation)
         dtype = np.sqrt.resolve_dtypes((src.dtype, None))[1]
-        if src.itemsize == 4:
+        if selection == "require" and _has_round_two(adapter):
+            kwargs["directional"] = "wide"
+        elif src.itemsize == 4:
             policy = _sobel_policy(src.dtype)
             if policy is None:
                 return _unsupported(selection, operation)
@@ -287,6 +305,15 @@ def _dispatch(
         result = call(lib, src, *args, dst, **kwargs)
     if result is not dst:
         raise RuntimeError("ChunkProcessing returned an unexpected destination")
+    if (
+        operation == "sobel"
+        and kwargs.get("directional") != "wide"
+        and src.dtype.kind == "i"
+        and np.geterr()["invalid"] != "ignore"
+        and np.isnan(out.min())
+    ):
+        # Preserve NumPy's warning or exception for a wrapped negative sum.
+        np.sqrt(out.dtype.type(-1))
     _logger.debug("%s executed by ChunkProcessing", operation)
     return out
 
@@ -350,12 +377,12 @@ def _output_dtype(a, out):
     return None
 
 
-def _volume(a, dask, kwargs):
-    boundary = kwargs.get("mode", "reflect")
+_MODES = ("reflect", "nearest", "constant", "mirror", "wrap")
+
+
+def _volume(a, dask):
     return (
         dask is False
-        and type(boundary) is str
-        and boundary in ("reflect", "nearest", "constant", "mirror", "wrap")
         and _dense(a)
         and a.ndim in (2, 3)
         and a.size > 0
@@ -421,6 +448,8 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     selection = backend()
     if selection == "original":
         return NotImplemented
+    boundary = kwargs.get("mode", "reflect")
+    per_axis = type(boundary) in (tuple, list)
     grey = operation in (
         "erosion",
         "dilation",
@@ -432,7 +461,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     if not (
         kwargs.keys() <= {"mode", "origin", "output", "cval", "axes", "structure"}
         and ("structure" not in kwargs or grey)
-        and _volume(a, dask, kwargs)
+        and _volume(a, dask)
         and (size is None) != (footprint is None)
     ):
         return _unsupported(selection, operation)
@@ -440,7 +469,11 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     out = kwargs.get("output")
     dtype = _output_dtype(a, out)
     # np.dtype("float64") compares equal to None.
-    if dtype is None or dtype != a.dtype:
+    mixed = dtype != a.dtype
+    if dtype is None or (
+        mixed
+        and (grey or a.dtype.kind not in "iu" or dtype not in (np.float32, np.float64))
+    ):
         return _unsupported(selection, operation)
     axes = _selected_axes(a.ndim, kwargs.get("axes"))
     if not axes or (
@@ -451,12 +484,22 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
         return _unsupported(selection, operation)
     rank = len(axes)
     origin = kwargs.get("origin", 0)
-    boundary = kwargs.get("mode", "reflect")
+    if per_axis:
+        if not (
+            operation in ("minimum", "maximum")
+            and len(boundary) == rank
+            and all(type(m) is str and m in _MODES for m in boundary)
+        ):
+            return _unsupported(selection, operation)
+    elif type(boundary) is not str or boundary not in _MODES:
+        return _unsupported(selection, operation)
     cval = kwargs.get("cval", 0)
     if "cval" in kwargs and not _rank_constant(a.dtype, cval):
         return _unsupported(selection, operation)
     centered = (
-        kwargs.get("axes") is None
+        not mixed
+        and not per_axis
+        and kwargs.get("axes") is None
         and type(size) is int
         and type(origin) is int
         and origin == 0
@@ -525,7 +568,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
             type(structure) is np.ndarray
             and structure.shape == shape
             and structure.dtype.kind in "iuf"
-            and a.dtype not in (np.bool_, np.uint32)
+            and a.dtype != np.bool_
             and axes == tuple(sorted(axes))
         ):
             return _unsupported(selection, operation)
@@ -535,7 +578,16 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
                 return _unsupported(selection, operation)
         # With a dense kernel the structure itself defines the support.
         plan.update(size=None, structure=structure)
-    return _dispatch(selection, operation, a, out=out, plan=plan, limit=limit)
+    return _dispatch(
+        selection,
+        operation,
+        a,
+        out=out,
+        plan=plan,
+        limit=limit,
+        dtype=dtype,
+        revision2=mixed or per_axis,
+    )
 
 
 def tophat(volume, radius, background, dask):
@@ -545,7 +597,7 @@ def tophat(volume, radius, background, dask):
     ):
         return NotImplemented
     if not (
-        _volume(volume, dask, {})
+        _volume(volume, dask)
         and volume.ndim == 3
         and type(radius) is int
         and radius >= 0
@@ -594,18 +646,9 @@ def sobel(a, dask):
     selection = backend()
     if selection == "original":
         return NotImplemented
-    if not _volume(a, dask, {}) or a.dtype.kind == "b":
+    if not _volume(a, dask) or a.dtype.kind == "b":
         return _unsupported(selection, "sobel")
-    out = _dispatch(selection, "sobel", a)
-    if (
-        out is not NotImplemented
-        and a.dtype.kind == "i"
-        and np.geterr()["invalid"] != "ignore"
-        and np.isnan(out.min())
-    ):
-        # Preserve NumPy's warning or exception for a wrapped negative sum.
-        np.sqrt(out.dtype.type(-1))
-    return out
+    return _dispatch(selection, "sobel", a)
 
 
 def _selected_axes(ndim, axes):
@@ -625,7 +668,7 @@ def gaussian(a, sigma, dask, kwargs):
     if not (
         kwargs.keys()
         <= {"mode", "output", "order", "truncate", "radius", "cval", "axes"}
-        and _volume(a, dask, {})
+        and _volume(a, dask)
         and a.dtype.kind != "b"
     ):
         return _unsupported(selection, "gaussian")
@@ -643,11 +686,8 @@ def gaussian(a, sigma, dask, kwargs):
     modes = _axes(boundary, n)
     if not (
         len(orders) == len(sigmas) == len(modes) == n
-        and all(
-            type(m) is str and m in ("reflect", "nearest", "constant", "mirror", "wrap")
-            for m in modes
-        )
-        and all(type(o) is int and 0 <= o <= 5 for o in orders)
+        and all(type(m) is str and m in _MODES for m in modes)
+        and all(type(o) is int and 0 <= o <= 6 for o in orders)
         and all(type(s) in (int, float) and 0 <= s < 2**60 for s in sigmas)
         and type(truncate) in (int, float)
         and 0 <= truncate < 2**60
@@ -659,19 +699,27 @@ def gaussian(a, sigma, dask, kwargs):
     if dtype is None or (
         dtype != a.dtype
         and not (
-            a.dtype in (np.uint8, np.uint16)
+            a.dtype.kind in "iu"
             and dtype in (np.float32, np.float64)
-            and any(s > 1e-15 for s in sigmas)
+            and (any(orders) or any(s > 1e-15 for s in sigmas))
         )
     ):
         return _unsupported(selection, "gaussian")
+    revision2 = 6 in orders or (
+        dtype != a.dtype and (any(orders) or a.dtype not in (np.uint8, np.uint16))
+    )
     ordered = axes == tuple(sorted(axes))
     operation = "gaussian"
     limit = None
     if any(orders):
-        if a.dtype.kind != "f" or dtype != a.dtype:
+        if dtype.kind != "f":
             return _unsupported(selection, operation)
-        if not (sum(orders) == 1 and ordered and boundary in ("reflect", "nearest")):
+        if not (
+            dtype == a.dtype
+            and sum(orders) == 1
+            and ordered
+            and boundary in ("reflect", "nearest")
+        ):
             operation = "gaussian_derivative"
             # Reserve room for derivative gain at small scales and repeated
             # typed stores. Zero scales are skipped, as in ndimage.
@@ -679,6 +727,8 @@ def gaussian(a, sigma, dask, kwargs):
             for scale, order in zip(sigmas, orders):
                 if order and scale > 1e-15:
                     limit *= (min(1.0, scale) / 4) ** order
+            if a.dtype.kind in "iu" and 2 ** (8 * a.itemsize) > limit:
+                return _unsupported(selection, operation)
             if "constant" in modes and abs(float(cval)) > limit:
                 return _unsupported(selection, operation)
     if "constant" in modes:
@@ -703,6 +753,7 @@ def gaussian(a, sigma, dask, kwargs):
             a,
             tuple(s if s > 1e-15 else 0 for s in sigmas),
             limit=limit,
+            revision2=revision2,
             dtype=dtype,
             out=kwargs.get("output"),
             radius=radius,
@@ -726,6 +777,7 @@ def gaussian(a, sigma, dask, kwargs):
         "gaussian",
         a,
         tuple(values),
+        revision2=revision2,
         dtype=dtype,
         out=kwargs.get("output"),
         radius=None if radius is None else tuple(radii),

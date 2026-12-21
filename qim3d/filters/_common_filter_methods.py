@@ -435,11 +435,12 @@ def gaussian(
     even when that requires slower strided passes. Fused arithmetic can
     change integer values slightly, especially near a threshold.
 
-    Current bindings can smooth UInt8 and UInt16 into Float32 or Float64,
-    preserving fractions between passes. Float32 and Float64 support
-    sampled derivatives of orders 0–5 per selected axis. A single first
-    partial in increasing axis order uses the optimized reflect or nearest
-    kernel. Higher and mixed orders preserve the requested pass order.
+    Revision 2 supports signed and unsigned 8–32 bit images with
+    Float32 or Float64 output, preserving fractions between passes.
+    Sampled derivatives through order six per selected axis require
+    floating output. A single same-type floating first partial in increasing
+    axis order uses the optimized reflect or nearest kernel. Higher and mixed
+    orders preserve the requested pass order.
     Unsupported combinations use SciPy in automatic mode.
     With `dask=True`, qim3d uses `dask_image.ndfilters.gaussian_filter`.
 
@@ -485,7 +486,10 @@ def sobel(vol: np.ndarray, dask: bool = False):
     ChunkProcessing uses reflected boundaries and unnormalized smoothing
     to preserve qim3d's gradient scale. For integer inputs the directions,
     squares and sum keep their integer precision before NumPy's square-root
-    promotion. A compatible 32-bit directional store may require saturation.
+    promotion in automatic mode. A compatible 32-bit directional store may
+    require saturation. With `QIM3D_BACKEND=require` and revision 2,
+    widened directions and sums avoid integer overflow. This can change
+    magnitudes while preserving the output dtype.
 
     This function approximates the gradient of the image intensity function. It applies the Sobel filter along each axis independently (Gx, Gy, Gz) and computes the Euclidean magnitude (sqrt(Gx^2 + Gy^2 + Gz^2)). High values in the output correspond to regions with sharp intensity changes, effectively highlighting boundaries and edges within the volume.
 
@@ -549,6 +553,8 @@ def median(
     slower than ChunkProcessing's standalone zero padding, but preserves
     SciPy's edge values without allocating a padded image. Use
     `mode="constant", cval=0` only if exterior samples should count as zeros.
+    Revision 2 can write an integer median directly into Float32 or
+    Float64 output after selecting the value in source precision.
 
     This non-linear filter replaces each voxel with the median value of its neighbors. Unlike Gaussian blurring, which can fuzzy boundaries, the median filter is particularly effective at despeckling images (removing isolated bright or dark outliers) without blurring sharp transitions or structural details. It supports both standard in-memory processing and parallelized execution via Dask for large datasets.
 
@@ -613,7 +619,9 @@ def maximum(
     Applies a maximum filter (grayscale dilation) to the input volume.
 
     qim3d keeps reflected edges by default. ChunkProcessing uses separable
-    passes for dense rectangles with a side longer than three.
+    passes for dense rectangles with a side longer than three or with
+    one boundary mode per selected axis. Revision 2 can write integer
+    extrema directly into Float32 or Float64 output.
 
     This operation replaces the value of each voxel with the maximum value found within its defined neighborhood. It results in the expansion (dilation) of bright regions and the erosion of dark regions. It is commonly used for finding local peaks, reducing salt noise (dark spots in bright regions), or as the first step in morphological gradients.
 
@@ -674,7 +682,9 @@ def minimum(
     Applies a minimum filter (grayscale erosion) to the input volume.
 
     qim3d keeps reflected edges by default. ChunkProcessing uses separable
-    passes for dense rectangles with a side longer than three.
+    passes for dense rectangles with a side longer than three or with
+    one boundary mode per selected axis. Revision 2 can write integer
+    extrema directly into Float32 or Float64 output.
 
     This operation replaces the value of each voxel with the minimum value found within its defined neighborhood. It results in the erosion of bright regions and the expansion (dilation) of dark regions. It is commonly used to remove salt noise (isolated bright pixels), darken the overall image, or separate touching objects in bright foregrounds.
 

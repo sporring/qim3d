@@ -18,16 +18,14 @@ def _binding(operation, src, *, valid=True, order=None):
         eligible = (
             cp._dense(src)
             and src.size
-            and src.ndim == 3
+            and src.ndim in (2, 3)
             and src.dtype in (np.int32, np.intp)
         )
     else:
-        eligible = cp._volume(src, False, {}) and (src.ndim == 3 or order is not None)
+        eligible = cp._volume(src, False)
     if order is not None and eligible:
         eligible = type(order) is int and (
-            order == 0
-            or (order == 1 and src.dtype.kind != "b")
-            or (2 <= order <= 5 and src.dtype.kind == "f")
+            order == 0 or (1 <= order <= 5 and src.dtype.kind != "b")
         )
     if not valid or not eligible:
         cp._unsupported(selection, operation)
@@ -36,8 +34,11 @@ def _binding(operation, src, *, valid=True, order=None):
     if lib is None:
         return None
     spline = order is not None and order > 1
-    if not hasattr(adapter, "label_into") or (
-        spline and not cp._has_extensions(adapter)
+    revision2 = (order is None and src.ndim == 2) or (spline and src.dtype.kind in "iu")
+    if (
+        not hasattr(adapter, "label_into")
+        or (spline and not cp._has_extensions(adapter))
+        or (revision2 and not cp._has_round_two(adapter))
     ):
         cp._unsupported(selection, operation)
         return None
@@ -66,8 +67,9 @@ def label(src, connectivity=...):
     # Only watershed omits the structure. Explicit None in the public
     # connected_components API must still go through SciPy validation.
     conn = 1 if connectivity is ... else connectivity
+    rank = getattr(src, "ndim", 3)
     binding = _binding(
-        "label", src, valid=isinstance(conn, (int, np.integer)) and conn in (1, 2, 3)
+        "label", src, valid=isinstance(conn, (int, np.integer)) and 1 <= conn <= rank
     )
     if binding is None:
         from scipy import ndimage
@@ -75,7 +77,7 @@ def label(src, connectivity=...):
         structure = (
             None
             if connectivity is ...
-            else ndimage.generate_binary_structure(3, connectivity)
+            else ndimage.generate_binary_structure(rank, connectivity)
         )
         return ndimage.label(src, structure=structure)
     adapter, lib = binding
@@ -101,7 +103,7 @@ def boxes(labels, index):
     adapter, lib = binding
     # Public labels can change after construction, including gaps in the IDs.
     n = int(index) if index else max(0, int(labels.max()))
-    starts = np.empty((n, 3), np.intp)
+    starts = np.empty((n, labels.ndim), np.intp)
     stops = np.empty_like(starts)
     present = np.empty(n, bool)
     adapter.boxes_into(lib, labels, n, starts, stops, present)

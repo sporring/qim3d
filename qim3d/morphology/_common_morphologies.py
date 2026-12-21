@@ -127,6 +127,7 @@ def dilate(
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
+            With `QIM3D_BACKEND=require` and revision 2, integer images with integral heights use Int64 intermediates and saturate only the final result.
 
     Returns:
         dilated_vol (np.ndarray):
@@ -177,6 +178,7 @@ def erode(
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
+            With `QIM3D_BACKEND=require` and revision 2, integer images with integral heights use Int64 intermediates and saturate only the final result.
 
     Returns:
         eroded_vol (np.ndarray):
@@ -226,6 +228,7 @@ def opening(
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
+            With `QIM3D_BACKEND=require` and revision 2, integer images with integral heights use Int64 intermediates and saturate only the final result.
 
     Returns:
         opened_vol (np.ndarray):
@@ -284,6 +287,7 @@ def closing(
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
+            With `QIM3D_BACKEND=require` and revision 2, integer images with integral heights use Int64 intermediates and saturate only the final result.
 
     Returns:
         closed_vol (np.ndarray):
@@ -335,6 +339,7 @@ def black_tophat(
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
+            With `QIM3D_BACKEND=require` and revision 2, integer images with integral heights use Int64 intermediates and saturate only the final result.
 
     Returns:
         bothat_vol (np.ndarray):
@@ -384,6 +389,7 @@ def white_tophat(
         kernel (int, tuple or np.ndarray): The structuring element. An int gives a cube of that side length, a tuple of 3 ints a box of that shape, and a 3D array is used directly as the footprint.
         method (Literal["scipy.ndimage"], optional): The only supported value, 'scipy.ndimage', selects SciPy-compatible semantics. ChunkProcessing can execute compatible footprints with the same default reflected edges.
         **kwargs (Any): Additional keyword arguments passed to the underlying method. For non-flat morphology, `structure` supplies heights matching the kernel. Automatic selection keeps SciPy for Boolean and UInt32 images with heights and for integer votes that could overflow.
+            With `QIM3D_BACKEND=require` and revision 2, integer images with integral heights use Int64 intermediates and saturate only the final result.
 
     Returns:
         tophat_vol (np.ndarray):

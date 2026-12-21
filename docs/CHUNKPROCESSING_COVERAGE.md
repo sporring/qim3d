@@ -1,5 +1,14 @@
 # Can ChunkProcessing handle qim3d's image processing?
 
+**Whole-array revision 2 `0fffbca` · 21 December 2026.** Automatic
+selection adds integer splines, integer-source Gaussian derivatives to
+floating output, sixth derivatives, mixed floating destinations, per-axis
+rectangular extrema and YX watershed markers and distances. Explicit
+`require` selects widened integer Sobel and non-flat morphology. Keep
+the direct SciPy fallback for [remaining cases](CHUNKPROCESSING_REMAINING.md),
+including integer derivative output, exceptional floats and strided views.
+See [measurements against original qim3d](CHUNKPROCESSING_RESULTS.md).
+
 **Matched extensions `68b8f10` · 20 December 2026.** Automatic selection
 now covers direct nearest and linear shear, corrected exterior sampling,
 prefiltered Float32/64 spline orders 2–5, mixed floating Gaussian

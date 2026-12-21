@@ -1,36 +1,25 @@
 # ChunkProcessing request for the remaining direct SciPy uses in qim3d
 
-Target ChunkProcessing `366d8a7` and qim3d `77be0fd` with its local numerical
-policy update. This is the active Section 1 request. It supersedes earlier
-requests for the same cases in the [broader inventory](CHUNKPROCESSING_REQUIREMENTS.md).
+Reviewed against ChunkProcessing `0fffbca` and qim3d `d2d9cc0` plus the
+[revision 2 integration](CHUNKPROCESSING_RESULTS.md). This is the active
+Section 1 handover. The numbered contracts below preserve the original
+request IDs. Only the open portions need development.
 
-**Already delivered.** Keep `grey_plan(..., arithmetic="wide")` for integer
-non-flat morphology. The Int64 intermediates, final saturation and workspace
-queries in `spec/operations/wide-morphology.md` meet the request. Selection,
-fallback consistency and rollout are now qim3d work. No further morphology
-overflow variant is requested.
+## Remaining requests in priority order
 
-## Delivery order
-
-| Priority | Requested change | Main acceptance case |
+| Priority | Request | Acceptance |
 |---|---|---|
-| P1 | 1. Integer spline sampling | One conversion after interpolation, including overshoot |
-| P1 | 2. Integer-source Gaussian derivatives | Preserve negative slopes through subsequent passes |
-| P1 | 3. Widened integer Sobel | Equal magnitudes for opposite ramps without overflow |
-| P1 | 4. Exceptional floating-point inputs | Same result for equivalent supports and execution paths |
-| P2 | 5. Per-axis minimum and maximum modes | Different borders on two selected axes |
+| P1 | 2. Matching integer Gaussian derivative destinations | Signed floating intermediates and one final saturating conversion within the reviewed budget below |
+| P1 | 4. Exceptional floating-point inputs | Consistent results for equivalent supports and execution paths |
 | P2 | 6. Borrowed strided views | Slice an interleaved channel without repacking |
-| P2 | 7. Additional source and output dtype pairs | Write directly into a supplied floating destination |
-| P2 | 8. 2D labels and Euclidean distance | Four/eight connectivity and the correct YX distance convention |
-| P3 | 9. Gaussian derivative orders above five | Verified sampled sixth derivative, then higher orders |
+| P3 | 9. Sampled Gaussian derivative orders above six | State the validated bound and error budget before increasing it |
 
-Deliver independently. The following interfaces are proposals for the
-whole-array Python binding. Extend the existing generic calls and mirror
-them in the private adapter with a leading `lib` argument where applicable.
-Keep dtype specialization inside ChunkProcessing. Preserve existing
-defaults, StackProcessing behavior, the .NET ABI and Boolean 0/1 masks.
-qim3d owns public validation, dtype selection, Dask and fallback. No new
-streaming interface or other package migrations are requested.
+Revision 2 closes 1, 3, 5, 7 and 8, the floating destinations of 2 and
+order six of 9. Keep the existing generic calls. No additional conversion
+API, streaming interface or .NET changes are requested. Widened non-flat
+morphology and integer Sobel now run in qim3d's explicit `require` mode.
+Automatic selection keeps legacy overflow conventions. Wider adoption
+and consistent fallback belong to qim3d.
 
 ## Shared contract
 
@@ -78,17 +67,44 @@ Distinguish coefficient error near a tie from a wrong coordinate or border.
 
 Extend `gaussian_derivative_into(src, sigma, out, *, order, axes=None,
 radius=None, mode="reflect", cval=0, scratch=None)` to integer sources.
-Start with UInt8/16 to Float32/64, then other integer sources and matching
+All six integer sources to Float32/64 are delivered. Add matching
 integer destinations. Preserve sampled derivatives, selected pass order,
-orders 0–5, at least one derivative, per-axis scales, zero-scale skips,
+orders 0–6, at least one derivative, per-axis scales, zero-scale skips,
 explicit radii and the five existing boundary modes.
 
 Use Float64 tap accumulation. For floating output use its precision between
 passes and reuse the output plus one typed line. For integer output keep
 signed floating intermediates and round once at the end, proposed nearest
-even with saturation. Report the rolling workspace bound before implementing
-that path. Avoid a full floating conversion image. Keep the current typed
+even with saturation. Avoid a full floating conversion image. Keep the current typed
 smoothing contract separate.
+
+### Workspace decision for matching integer output
+
+Proceed with the proposed rolling algorithm subject to a preflight
+workspace query. Keep `gaussian_derivative_into` and add a query such as
+`gaussian_derivative_workspace_bytes(shape, dtype, sigma, *, order,
+axes=None, radius=None, mode="reflect")` for matching integer output.
+Report a checked upper bound including taps, line, index metadata and
+alignment. Specify the scratch dtype. Reject insufficient scratch before
+writing. Keep the existing floating path unchanged.
+
+* For three active passes A,B,C in requested order, cache at most
+  `8 × nA × nB × min(nC, 2rC + 1)` bytes of Float64 AB results plus
+  a longest line, taps and plane keys. Recompute dropped planes at
+  wraps. Borrow input and map exterior coordinates directly.
+* For 64×96×128 in Z,Y,X order with σ = 1 and radius 4, the plane
+  cache is 432 KiB plus a 1 KiB line and metadata. One full Float64
+  volume would cost 6 MiB. If the last support spans the final axis,
+  the cache can reach that full volume. Tile an earlier axis with
+  recomputation or expose this case before allocation so qim3d can
+  decline it. Never silently allocate a full floating image.
+* Two active axes can process independent slices. Prefer a rolling
+  line cache or recomputation for YX to avoid a whole Float64 image.
+  One active axis needs no floating image. Skip zero scales first.
+  Round once to nearest even and saturate to the destination range.
+* Exercise reordered axes, all five modes, singleton and short last
+  axes, oversized supports, multiple wraps and a scratch buffer one
+  element short. Check the reported bound and actual peak on each case.
 
 **Acceptance.** Compare against high-precision direct sums of sampled
 derivative taps. Use opposing ramps, impulses, mixed partials, radius zero,
@@ -209,10 +225,10 @@ nearest-zero enumeration. For all foreground use the YX virtual site
 (−1,0). A 2×2 image gives `[[1, √2], [2, √5]]`. An artificial leading
 Z plane must not change this case. Public rank validation stays in qim3d.
 
-## 9. Gaussian derivative orders above five
+## 9. Gaussian derivative orders above six
 
-Extend the same sampled `gaussian_derivative_into` call first for Float32
-and Float64 order six. Specify a verified upper bound for subsequent
+Keep the delivered Float32 and Float64 order six support in
+`gaussian_derivative_into`. Specify a verified upper bound for subsequent
 orders and reject unsupported or unrepresentable taps before writing.
 Keep the existing pass order, radii, boundaries and one-line scratch.
 This does not request higher finite-difference stencils.

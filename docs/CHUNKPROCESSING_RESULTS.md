@@ -1,5 +1,69 @@
 # ChunkProcessing experiment
 
+## Whole-array revision 2 · 21 December 2026
+
+Compared the original public qim3d functions from `6bebbc4` with
+`d2d9cc0` plus this integration. The isolated ChunkProcessing release
+build used a worktree snapshot over `b5e344f`. Its files were verified
+against the subsequent commit `0fffbca`. StackProcessing was at
+`32760545` at inspection. Local Apple M1, macOS arm64, CPython 3.12,
+NumPy 2.5.5 and SciPy 1.18.1. Linux and Windows remain unverified.
+
+| Public call | Speedup over original qim3d | Warm-up ratios | Peak traced MiB, original → integrated |
+|---|---:|---:|---:|
+| Maximum 3³, UInt32 → Float32 | 29.73× | 30.71 / 33.34 | 3.00 → 3.00 |
+| Minimum (4,3) on X,Z with wrap and constant 7, UInt16 | 2.35× | 2.40 / 2.23 | 1.50 → 1.50 |
+| Median 3³, UInt16 → Float32 | 2.48× | 2.47 / 2.42 | 3.00 → 3.00 |
+| Gaussian smoothing, UInt32 → Float32 | 2.16× | 2.09 / 1.99 | 3.00 → 3.00 |
+| Gaussian X derivative, UInt16 → Float64 | 1.34× | 1.39 / 1.41 | 6.01 → 6.00 |
+| Gaussian sixth X derivative, Float32 | 1.31× | 1.30 / 1.22 | 3.01 → 3.00 |
+| Widened Sobel, UInt16 → Float32 | 1.01× | 1.01 / 1.00 | 9.03 → 3.00 |
+| Cubic stretch, UInt16, X by 4 per side | 1.73× | 1.71 / 1.72 | 55.15 → 13.84 |
+| Watershed, 96×128 Boolean mask | 1.30× | 1.36 / 1.31 | 0.41 → 0.41 |
+
+Run [benchmark_spatial.py](../scripts/benchmark_spatial.py) with
+`--round-two` and the [original modules and thread limits](CHUNKPROCESSING.md#local-reproduction-and-status).
+Single worker, 64×96×128 unless indicated, seed 20261220, σ = 1.
+Compare full outputs before timing, with one observed native call per
+kernel (EDT and marker labeling for watershed). Require exact dtype,
+shape and values except for Gaussian calculations with absolute and
+relative tolerances 2e−5 for Float32 and 1e−10 for Float64. Sobel uses
+values 0–7 so even the original squared sums fit in UInt16. Its main
+gain is memory. Use the separate extreme-step tests to check correctness
+when overflow makes direct speed comparisons misleading.
+
+Alternate original and `require` calls, discard two warm-ups and divide
+the original median by the integrated median of ten calls. Include Python
+dispatch, plan construction and output allocation. Each traced peak is
+a separate warm call including NumPy buffers. Native allocations outside
+tracemalloc and peak RSS are unmeasured. The mixed maximum's 3 MiB is
+the final output. Cubic stretch needs a padded coefficient field but
+avoids three full coordinate fields.
+
+| Overlapping targeted pytest runs | Result |
+|---|---|
+| Before integration, new matching build | 308 passed |
+| Original backend, public regression subset | 66 passed |
+| Automatic selection with native checks enabled | 337 passed |
+| Strict native subset | 239 passed |
+| No binding or library configured | 121 passed, 216 skipped |
+
+The SciPy-blocked subprocess executed mixed maximum, per-axis minimum,
+sixth derivative, integer cubic zoom and YX labels. The previous matched
+`68b8f10` pair still ran same-type maximum and correctly fell back in
+auto or rejected seven newer requests in require.
+
+An additional comparison (seed 42) across six integer types and shapes
+(5,7), (1,4,7) and (3,5,7) passed 1,800 extrema, 720 Gaussian and
+180 sparse median cases (each median checked four times). Of 144 spline comparisons, 143 agreed exactly. One
+Int8 midpoint differed by one unit. For the column [63, 5, 49, 36]
+and quadratic endpoint zoom to five samples, mirror-boundary spline
+coefficients satisfy 6(c₀+c₃)+2(c₁+c₂)=792 and (c₀+c₃)+7(c₁+c₂)=432.
+Thus (c₁+c₂)/2 = 22.5. SciPy evaluated 22.499999999999996 and gave
+22. ChunkProcessing gave 23, consistent with the half-away rule. The
+regression checks both signs. Coefficient rounding close to half ties
+remains relevant for other inputs.
+
 ## Matched extensions · 20 December 2026
 
 Compared the original qim3d public functions from `6bebbc4` with

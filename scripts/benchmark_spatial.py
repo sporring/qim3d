@@ -36,6 +36,9 @@ def main():
         action="store_true",
         help="Benchmark the matched extensions only",
     )
+    parser.add_argument(
+        "--round-two", action="store_true", help="Benchmark whole-array revision 2"
+    )
     args = parser.parse_args()
 
     def original(module, name):
@@ -80,6 +83,75 @@ def main():
             f"warm-up ratios {old[0] / new[0]:.2f}/{old[1] / new[1]:.2f}",
             flush=True,
         )
+
+    if args.round_two:
+        u32 = rng.integers(2**32, size=a.shape, dtype="u4")
+        ramp = a % 8  # Squared gradients fit UInt16 in the original implementation.
+        u32.flags.writeable = ramp.flags.writeable = False
+        for name, src, options, kernel, tol in [
+            (
+                "maximum",
+                u32,
+                dict(size=3, output=np.float32),
+                "extrema_volume_u32_f32",
+                0,
+            ),
+            (
+                "minimum",
+                a,
+                dict(size=(4, 3), axes=(2, 0), mode=("wrap", "constant"), cval=7),
+                "rectangle_volume_u16",
+                0,
+            ),
+            ("median", a, dict(size=3, output=np.float32), "median_volume_u16_f32", 0),
+            (
+                "gaussian",
+                u32,
+                dict(sigma=1, output=np.float32),
+                "gaussian_lines_u32_f32",
+                2e-5,
+            ),
+            (
+                "gaussian",
+                a,
+                dict(sigma=1, order=(0, 0, 1), output=np.float64),
+                "derivative_volume_u16_f64",
+                1e-10,
+            ),
+            (
+                "gaussian",
+                f,
+                dict(sigma=1, order=(0, 0, 6)),
+                "derivative_volume_f32",
+                2e-5,
+            ),
+            ("sobel", ramp, {}, "sobel_wide_volume_u16", 0),
+        ]:
+            old = original("common_filter_methods", name)
+            new = getattr(filters, name)
+            compare(
+                kernel,
+                lambda: old(src, **options),
+                lambda: new(src, **options),
+                kernel,
+                tol=tol,
+            )
+        stretch = original("volume_operations", "stretch")
+        compare(
+            "cubic stretch",
+            lambda: stretch(a, x_stretch=4, order=3),
+            lambda: operations.stretch(a, x_stretch=4, order=3),
+            "spline_u16",
+        )
+        watershed = original("common_segmentation_methods", "watershed")
+        compare(
+            "YX watershed",
+            lambda: watershed(mask[3], 1),
+            lambda: segmentation.watershed(mask[3], 1),
+            "edt_u8",
+            "label_u8",
+        )
+        return
 
     if args.extensions:
         shear = original("volume_operations", "shear3d")

@@ -49,13 +49,22 @@ def test_spatial_fallback(monkeypatch, volume):
     np.testing.assert_array_equal(
         _spatial.zoom(volume, 2, order=1), ndimage.zoom(volume, 2, order=1)
     )
+    legacy = SimpleNamespace(label_into=None, load_matched=None)
+    monkeypatch.setattr(cp, "_load", lambda path: (legacy, object()))
+    np.testing.assert_array_equal(
+        _spatial.zoom(volume, 2, order=3), ndimage.zoom(volume, 2, order=3)
+    )
+    np.testing.assert_array_equal(
+        _spatial.distance_transform_edt(mask[0]),
+        ndimage.distance_transform_edt(mask[0]),
+    )
     monkeypatch.setattr(
         cp, "_load", lambda path: pytest.fail("unexpected native probe")
     )
     for src, factor, order in [
         (volume.T, 2, 0),
         (volume[::-1], 2, 1),
-        (volume, 2, 3),
+        (mask, 2, 3),
         (volume, 0.01, 1),
         (mask, 2, 1),
         (volume.astype(">u2"), 1, 0),
@@ -321,7 +330,7 @@ def test_splines(native, volume, monkeypatch, dtype, tol, order):
     with pytest.raises(NotImplementedError):
         _spatial.zoom(src, 2, order=order, prefilter=False)
     with pytest.raises(NotImplementedError):
-        _spatial.zoom(volume, 2, order=order)
+        _spatial.zoom(volume.astype(bool), 2, order=order)
 
 
 @pytest.mark.parametrize("grid", [False, True])
@@ -342,3 +351,74 @@ def test_spline_workspace_and_failure(native, monkeypatch, volume, grid):
         with pytest.raises(RuntimeError, match="Native execution"):
             _spatial.zoom(src, 0.75, **kw)
         spy.assert_called_once()
+
+
+@pytest.mark.parametrize("order", [2, 3, 4, 5])
+def test_integer_spline(native, volume, order):
+    from qim3d import _spatial
+
+    _, lib = native
+    with patch.object(lib, "cp_v1_spline_u16", wraps=lib.cp_v1_spline_u16) as spy:
+        actual = _spatial.zoom(volume, 1.25, order=order)
+        spy.assert_called_once()
+        assert spy.call_args.args[3] == volume.ctypes.data
+        assert spy.call_args.args[8] == actual.ctypes.data
+    np.testing.assert_array_equal(
+        actual, ndimage.zoom(volume, 1.25, order=order), strict=True
+    )
+    src = np.array([[0, 0, 255, 255]], dtype="u1")
+    coords = np.array([[0, 0, 0, 0], [0, 0.5, 2.5, 3]])
+    np.testing.assert_array_equal(
+        _spatial.map_coordinates(src, coords, order, "nearest"), src[0], strict=True
+    )
+    with pytest.raises(NotImplementedError):
+        _spatial.rotate(volume, 20, (1, 2), order)
+
+
+def test_yx_objects(native, monkeypatch):
+    from qim3d import _spatial
+
+    _, lib = native
+    a = np.eye(4, 5, dtype=bool)
+    a.flags.writeable = False
+    for connectivity, count in [(1, 4), (2, 1)]:
+        labels, n = _spatial.label(a, connectivity)
+        assert count == n
+        np.testing.assert_array_equal(
+            labels,
+            ndimage.label(a, ndimage.generate_binary_structure(2, connectivity))[0],
+        )
+    labels[3, 3] = 3
+    with patch.object(lib, "cp_v1_boxes_yx_i32", wraps=lib.cp_v1_boxes_yx_i32) as spy:
+        assert _spatial.boxes(labels, None) == [
+            (slice(0, 3), slice(0, 3)),
+            None,
+            (slice(3, 4), slice(3, 4)),
+        ]
+        spy.assert_called_once()
+    np.testing.assert_array_equal(
+        _spatial.distance_transform_edt(np.ones((2, 2), bool)),
+        np.sqrt([[1, 2], [4, 5]]),
+    )
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    expected = segmentation.watershed(a, 1)
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with (
+        patch.object(lib, "cp_v1_label_u8", wraps=lib.cp_v1_label_u8) as label,
+        patch.object(lib, "cp_v1_edt_u8", wraps=lib.cp_v1_edt_u8) as edt,
+    ):
+        actual, n = segmentation.watershed(a, 1)
+        label.assert_called_once()
+        edt.assert_called_once()
+    assert n == expected[1]
+    np.testing.assert_array_equal(actual, expected[0], strict=True)
+
+
+def test_integer_spline_half_tie(native):
+    from qim3d import _spatial
+
+    # Quadratic interpolation at y=1.5 gives (c1+c2)/2. Solving the
+    # mirror-boundary coefficient equations gives c1+c2 = 45 exactly.
+    src = np.array([[63], [5], [49], [36]], dtype="i1")
+    for sign in (-1, 1):
+        assert _spatial.zoom(sign * src, 1.3, 2)[2, 0] == sign * 23

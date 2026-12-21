@@ -1,7 +1,7 @@
 # Experimental filter backend contract
 
-Target qim3d `55068cb` plus this integration on `chunkProcessingBackend`
-and ChunkProcessing `68b8f10` with its matching whole-array binding.
+Target qim3d `d2d9cc0` plus this integration on `chunkProcessingBackend`
+and ChunkProcessing `0fffbca` with its matched revision 2 binding.
 See the [tested builds](CHUNKPROCESSING_RESULTS.md).
 See the [binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
 and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
@@ -61,6 +61,51 @@ imports inside the calls that use them. A fresh process must be able to
 import filters and morphology and execute compatible calls with SciPy
 blocked. Other qim3d modules and fallback paths still need SciPy.
 
+## Whole-array revision 2
+
+These additions extend the earlier subsets below. Require a matched
+adapter with `ARRAY_FILTER_REVISION >= 2` before allocating or handing off
+an image. Preserve the existing signatures, validation, fallback rules
+and dense YX/ZYX layout. The binding selects the scalar specialization.
+Integer sources here are signed and unsigned 8, 16 and 32 bits.
+
+* `minimum`, `maximum`, `median` and their classes use
+  `grey_plan` or `median_plan` and `apply_into(src, out)` for integer
+  to Float32/64 requests. Select in source precision and convert once.
+  Allow one mode per selected axis for rectangular extrema in axes order.
+  Keep sparse mode sequences on the reference path. Require exact selection
+  and conversion. Scratch is zero for direct extrema, up to six longest
+  lines for sliding rectangles or a vote list for general median.
+* `gaussian` and `Gaussian` allow all six integer sources with floating
+  output for smoothing and sampled derivatives. Use `gaussian_derivative_into`
+  for mixed partials including first order, with axes, mode, cval, radius
+  and order unchanged. Accept orders through six per axis. Skip zero scales.
+  Retain floating stores between passes and one typed line. Keep integer
+  derivative destinations unsupported. Use the normalized tolerances below,
+  scaling absolute error by max(1, product of derivative kernel L1 norms)
+  for small scales.
+* Enable integer splines on the same calls as floating splines below.
+  Use one Float64 coefficient field, round ties away from zero and saturate
+  once. Check exact knots, overshoot, constant and nearest borders.
+* Allow YX watershed markers, label boxes and distances with the existing
+  label, boxes and EDT calls. Use 4/8 connectivity, two half-open bounds
+  per object, and the virtual site (−1, 0) for all foreground. Keep the
+  public ConnectedComponents volume rank check. Test gaps, compact labels,
+  singleton axes and distances against enumeration.
+* For explicit `require` with this revision, select
+  `sobel_magnitude_into(..., directional="wide")` for integer Sobel and
+  `grey_plan(..., arithmetic="wide")` for integer non-flat morphology.
+  Use signed Int64 directions, exact UInt128 sum of squares and a Float64
+  root with one final cast. For morphology keep signed Int64 intermediates
+  through both passes and saturate only the final value. Check opposite
+  steps, extreme votes, compound operations and output identity. Use no
+  directional images and only bounded morphology rows. Automatic selection
+  retains the compatibility conventions below so installing a new library
+  cannot change overflow results.
+
+Verify single native calls and borrowed storage, old matched adapters and
+failed requests before accepting timings relative to original qim3d.
+
 ## Matched extensions at 68b8f10
 
 Use `_native.load_matched(path)` when present. Its result checks the
@@ -81,7 +126,7 @@ rules stay unchanged. Gate these additions on the matched release.
   intermediate values. One Float64 coefficient field takes 8 × product
   of the input lengths in bytes for constant mode. Add 24 to each real
   length before multiplying for nearest or grid-constant. Avoid a padded
-  source copy. Retain the reference for integer splines. Test singleton
+  source copy. Integer splines require revision 2. Test singleton
   axes, edge extension, maps, stretch, dtype and workspace. Measure
   full public calls before choosing the automatic subset. The measured
   cubic warps support automatic selection. Higher-order rotation stays
@@ -147,7 +192,7 @@ reference path. No new streaming or overlap protocol.
   warps and slices. Borrow finite Float64 coordinates with one field
   per axis. Preserve existing formulas and axis order. Sampling requires
   finite 2D/3D scalar data, positive sizes, order 0 or 1 (Boolean only
-  order 0) or the floating spline subset above. Keep invalid inputs and strided channel
+  order 0) or the spline subsets above. Keep invalid inputs and strided channel
   views on SciPy. Compare complete integer results exactly, floating
   samples with absolute and relative tolerances 2e−6 / 2e−12 for
   Float32 / Float64. Test exterior samples and half ties explicitly.
@@ -233,7 +278,7 @@ specified scratch. Check unsupported options before allocation.
 * `qim3d.morphology.{dilate,erode,opening,closing,white_tophat,black_tophat}`
   keep `(volume, kernel, method="scipy.ndimage", **kwargs)`, existing
   conversion and 3D validation. The historical method name selects the
-  same semantics under all backends. Use `grey_plan` with the corresponding
+  same footprint and boundary semantics under all backends. Use `grey_plan` with the corresponding
   operation, including dilation's reversed offsets. Keep upper/lower
   top-hat subtraction in the original dtype. Boolean hats use XOR with
   opening or closing in the destination. Compound scratch is bounded by
@@ -277,8 +322,8 @@ Spatial filters require nonempty 2D or 3D inputs (3D for morphology and
 background estimation), Dask off and half-sample reflection by default.
 Neighborhoods, grayscale morphology and Gaussian support reflect, nearest,
 mirror, wrap and constant. Use finite representable constants, integral
-for integer rank filters. Allow `output=None`, a matching dtype specification or a writable,
-disjoint ndarray with the same shape, dtype and storage constraints.
+for integer rank filters. Allow `output=None`, a supported dtype specification or a writable,
+disjoint ndarray with the same shape, a supported dtype and dense storage.
 Return it by identity. Fall back in auto for aliases, other modes,
 unsupported footprints, keywords and conversions.
 Keep Boolean results canonical, including logical true from noncanonical
@@ -345,7 +390,7 @@ absolute and relative tolerances 1e-6 for Float32 and 1e-10 for Float64.
 For reflected 2D and 3D integer Sobel, use
 `sobel_magnitude_into(lib, src, out, directional=policy)`. Allocate the
 NumPy square-root dtype directly (Float16, Float32, Float64 for signed
-and unsigned 8, 16, 32 bits). Directions wrap at 8 and 16 bits. For
+and unsigned 8, 16, 32 bits). In compatibility mode directions wrap at 8 and 16 bits. For
 32 bits check local SciPy directional stores once on tiny synthetic ramps
 before dispatch. Select wrap or saturation only when verified, and use
 the binding's wrap convention if SciPy is absent. Squares and sums wrap
@@ -356,7 +401,7 @@ handling and no directional buffers.
 
 For `filters.gaussian(order=...)`, use the fast first partial when
 eligible and the ordered derivative binding for other supported requests.
-Keep integer and unsupported floating derivatives on the reference path. A scalar order applies on each axis. A single requested
+Keep integer-destination and unsupported floating derivatives on the reference path. A scalar order applies on each axis. A single requested
 partial requires one destination. Allocating three components to discard
 two violates the memory contract. Use the private whole-gradient route
 for all three components, and the fused native plan for tensors.
@@ -476,6 +521,7 @@ for name in operations/_volume_operations segmentation/_connected_components seg
 done
 python -B -m scripts.benchmark_spatial "$out"
 python -B -m scripts.benchmark_spatial "$out" --extensions
+python -B -m scripts.benchmark_spatial "$out" --round-two
 python -B -m scripts.benchmark_array_filters "$out/original.py" "$out/morph.py" --original-tensor "$out/tensor.py" > "$out/array-filters.csv"
 python -B -m scripts.benchmark_maximum_calls --filters "$out/original.py" > "$out/filters.csv"
 for run in 1 2 3; do
@@ -517,10 +563,10 @@ separately. This experiment reads the shared fixtures in place.
 | Threshold and histograms | Prefer NumPy for standalone masks. Evaluate merged block counts for integer histograms with exact bins and ties. Preserve subsampling, constant-image exceptions and scikit-image estimators. For [0,0,0,10,10,10] qim3d Otsu returns 0, the StackProcessing midpoint is 5. Intensity statistics select positive values after masking. |
 | Median | Use the general plan for even sizes, footprints and singleton constant padding. Keep the reflected odd-cube fast path. |
 | Morphology | Use full grayscale plans with flat footprints or safe numeric heights. StackProcessing's separate directional binary approximation has different support. Keep the 3D public contract. |
-| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Use one destination for sampled floating derivatives of orders 0–5. Derivative order, sign, smoothing factors and selected axes still matter. |
+| Gaussian derivatives, Sobel and gradients | Use reflected unnormalized Sobel with integer promotion. Use one floating destination for sampled derivatives of orders 0–6. Derivative order, sign, smoothing factors and selected axes still matter. |
 | Structure tensors, vectors and RGB | Preserve optional seeded noise, ascending eigenvalues, eigenvector choice and component-first (3,Z,Y,X) or (3,3,Z,Y,X) results. RGB overlay uses trailing channels. Never infer channels from extent three. Accept packed strides or separately retained component planes independently when designing future calls. No compulsory .NET packing. |
 | Components and distances | Use whole-volume labels, boxes and unsigned EDT. Keep peak selection and watershed flooding in scikit-image. |
-| Resampling and interpolation | Use nearest and linear plans or coordinate fields plus prefiltered floating splines. Retain SciPy for integer splines, strided channels and unsupported layouts. |
+| Resampling and interpolation | Use nearest and linear plans or coordinate fields plus prefiltered floating and integer splines. Retain SciPy for higher-order 3D rotations, strided channels and unsupported layouts. |
 
 The background for the cross-client examples is in ChunkProcessing
 spec/README.md and docs/INVENTORY.md. Keep metadata, warnings, saved

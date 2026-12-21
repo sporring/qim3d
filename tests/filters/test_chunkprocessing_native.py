@@ -234,6 +234,12 @@ assert filters.gaussian(a, 1, order=(1, 0, 0)).shape == a.shape
 assert filters.gaussian(a, 1, order=(1, 0, 1)).shape == a.shape
 assert morphology.erode(a, 3, structure=np.ones((3, 3, 3))).shape == a.shape
 assert _spatial.zoom(a, 2, order=3).shape == (6, 10, 14)
+u = a.astype(np.uint32)
+assert filters.maximum(u, 3, output=np.float32).dtype == np.float32
+assert filters.minimum(u, 3, axes=(2,0), mode=("nearest","wrap")).shape == u.shape
+assert filters.gaussian(u, 1, axes=-1, order=6, output=np.float64).dtype == np.float64
+assert _spatial.zoom(u, 2, order=3).shape == (6, 10, 14)
+assert _spatial.label(u[0], 2)[1] == 1
 assert "scipy.ndimage" not in sys.modules
 """
     subprocess.run([sys.executable, "-B", "-c", script], check=True)
@@ -246,7 +252,13 @@ def test_no_extra_pixel_buffer(native, dtype):
     a = np.ones((16, 128, 128), dtype=dtype)
     a[0, 0, 0] = 0
     dst = np.empty_like(a)
+    mixed = np.empty(a.shape, np.float32) if a.dtype.kind == "u" else dst
     for call, payload in (
+        (filters.Maximum(3, output=mixed), 0),
+        (
+            filters.Gaussian(1, axes=-1, order=6, output=mixed),
+            max(a.shape) * mixed.itemsize,
+        ),
         (filters.Threshold(1), a.size),
         (filters.Median(2, output=dst), 8 * a.itemsize),
         (lambda x: morphology.opening(x, 3, output=dst), 3 * a[0].nbytes),
@@ -694,7 +706,8 @@ def test_large_rectangles_and_sparse_footprints(native, monkeypatch):
 
 @pytest.mark.parametrize("dtype", ["i1", "u1", "i2", "u2", "i4", "u4"])
 @pytest.mark.parametrize("shape", [(2, 1), (7, 9), (4, 5, 7)])
-def test_integer_sobel(native, dtype, shape):
+def test_integer_sobel(native, dtype, shape, monkeypatch):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
     _, lib = native
     info = np.iinfo(dtype)
     a = np.random.default_rng(42).integers(
@@ -721,7 +734,8 @@ def test_integer_sobel(native, dtype, shape):
     np.testing.assert_array_equal(a, before)
 
 
-def test_signed_sobel_errstate(native):
+def test_signed_sobel_errstate(native, monkeypatch):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
     src = np.array([[0, 3]], dtype=np.int8)
     with np.errstate(invalid="raise"), pytest.raises(FloatingPointError):
         filters.sobel(src)
@@ -909,7 +923,7 @@ def test_extended_derivatives(native, dtype, tol):
             dict(order=(0, 2), axes=(-1, 0), mode=("mirror", "constant"), cval=0.25),
             dict(order=(1, 1), axes=(0, -1), mode="nearest", radius=(2, 4)),
             dict(order=1, axes=-1, mode="wrap"),
-            *[dict(order=i, axes=0) for i in (3, 4, 5)],
+            *[dict(order=i, axes=0) for i in (3, 4, 5, 6)],
         ]:
             symbol = f"cp_v1_derivative_volume_f{src.itemsize * 8}"
             with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
@@ -923,7 +937,8 @@ def test_extended_derivatives(native, dtype, tol):
 
 
 @pytest.mark.parametrize("dtype", ["u1", "i2", "f4", "f8"])
-def test_structured_morphology(native, dtype):
+def test_structured_morphology(native, dtype, monkeypatch):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
     from qim3d import morphology
 
     _, lib = native
@@ -953,6 +968,8 @@ def test_structured_morphology(native, dtype):
 
 
 def test_extension_limits(native, monkeypatch):
+    # Reproduce the former matched adapter's advertised capabilities.
+    monkeypatch.setattr(native[0], "ARRAY_FILTER_REVISION", 1, raising=False)
     from qim3d import morphology
 
     a = np.arange(3, dtype="u1").reshape(1, 1, 3)
@@ -972,3 +989,120 @@ def test_extension_limits(native, monkeypatch):
     for src, order in [(a, 2), (a.astype(float), 6), (np.full(a.shape, np.inf), 3)]:
         with pytest.raises(NotImplementedError):
             filters.gaussian(src, 1, order=order)
+
+
+@pytest.mark.parametrize("dtype", ["i1", "u1", "i2", "u2", "i4", "u4"])
+def test_wide_sobel(native, dtype):
+    _, lib = native
+    info = np.iinfo(dtype)
+    symbol = f"cp_v1_sobel_wide_volume_{dtype[0]}{info.bits}"
+    for shape in [(1, 2), (1, 1, 2)]:
+        expected = 4 ** (len(shape) - 1) * (info.max - info.min)
+        for step in [(info.min, info.max), (info.max, info.min)]:
+            src = np.array(step, dtype).reshape(shape)
+            src.flags.writeable = False
+            with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+                out = filters.Sobel()(src)
+                spy.assert_called_once()
+            np.testing.assert_array_equal(
+                out,
+                np.full(shape, expected, np.sqrt(np.zeros(1, dtype)).dtype),
+                strict=True,
+            )
+
+
+def test_wide_heights(native):
+    from qim3d import morphology
+
+    _, lib = native
+    h = np.array([[[0, 4, 0]]])
+    a = np.arange(3, dtype="u1").reshape(h.shape)
+    out = np.empty_like(a)
+    with patch.object(
+        lib,
+        "cp_v1_structured_wide_volume_u8",
+        wraps=lib.cp_v1_structured_wide_volume_u8,
+    ) as spy:
+        assert morphology.erode(a, h.shape, structure=h, output=out) is out
+        spy.assert_called_once()
+    np.testing.assert_array_equal(out, np.zeros_like(a))
+    b = a.astype("u4") + 100
+    np.testing.assert_array_equal(
+        morphology.erode(b, h.shape, structure=h), b - 4, strict=True
+    )
+    # A single active height cancels across passes, even below zero.
+    height = np.array([[[256]]])
+    np.testing.assert_array_equal(
+        morphology.opening(a, height.shape, structure=height), a, strict=True
+    )
+    for bad in (h + 0.25, h + 2**32):
+        with pytest.raises(NotImplementedError):
+            morphology.erode(a, h.shape, structure=bad)
+
+
+@pytest.mark.parametrize("dst", ["f4", "f8"])
+def test_mixed_neighborhoods(native, dst):
+    _, lib = native
+    a = np.random.default_rng(42).integers(2**32, size=(3, 5, 7), dtype="u4")
+    a.flags.writeable = False
+    out = np.empty(a.shape, dtype=dst)
+    for name, options, kernel in [
+        ("maximum", {}, "extrema"),
+        ("median", {}, "median"),
+        ("minimum", dict(axes=(-1, 0), mode=("constant", "wrap"), cval=7), "rectangle"),
+    ]:
+        symbol = f"cp_v1_{kernel}_volume_u32_f{out.itemsize * 8}"
+        ref = getattr(ndimage, name + "_filter")(a, 3, **options)
+        with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+            assert getattr(filters, name.title())(3, output=out, **options)(a) is out
+            spy.assert_called_once()
+            assert spy.call_args.args[3] == a.ctypes.data
+        np.testing.assert_array_equal(out, ref.astype(dst), strict=True)
+    opts = dict(axes=(2, 0), mode=["wrap", "nearest"], origin=(-1, 1))
+    np.testing.assert_array_equal(
+        filters.maximum(a, (4, 3), **opts),
+        ndimage.maximum_filter(a, (4, 3), **opts),
+        strict=True,
+    )
+    with pytest.raises(NotImplementedError):
+        filters.minimum(a[0], footprint=np.eye(3, dtype=bool), mode=("mirror", "wrap"))
+
+
+@pytest.mark.parametrize("dtype", ["i1", "u1", "i2", "u2", "i4", "u4"])
+@pytest.mark.parametrize("dst,tol", [("f4", 2e-5), ("f8", 1e-10)])
+def test_integer_gaussian_float_output(native, dtype, dst, tol):
+    _, lib = native
+    src = np.broadcast_to(np.arange(8, -1, -1), (3, 5, 9)).astype(dtype).copy()
+    src.flags.writeable = False
+    out = np.empty(src.shape, dst)
+    for order in [(0, 0), (1, 0), (6, 0), (1, 2)]:
+        kw = dict(order=order, axes=(-1, 0), mode=("reflect", "wrap"), radius=(4, 2))
+        kernel = "derivative_volume" if any(order) else "gaussian_lines"
+        symbol = f"cp_v1_{kernel}_{dtype[0]}{src.itemsize * 8}_f{out.itemsize * 8}"
+        with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
+            assert filters.Gaussian(1, output=out, **kw)(src) is out
+            spy.assert_called_once()
+            assert spy.call_args.args[3] == src.ctypes.data
+        if order == (1, 0):
+            assert out.max() < 0
+        np.testing.assert_allclose(
+            out,
+            ndimage.gaussian_filter(src, 1, output=dst, **kw),
+            atol=tol,
+            rtol=tol,
+            strict=True,
+        )
+    np.testing.assert_array_equal(
+        filters.gaussian(src, 0, order=1, output=dst), src.astype(dst), strict=True
+    )
+
+
+def test_revision_two_limits(native):
+    src = np.arange(12, dtype="i2").reshape(3, 4)
+    for output, order in [(None, 1), (np.float32, 7), (np.float16, 1)]:
+        with pytest.raises(NotImplementedError):
+            filters.gaussian(src, 1, output=output, order=order)
+    with pytest.raises(NotImplementedError):
+        filters.gaussian(src, 1e-12, axes=0, order=6, output=np.float32)
+    with pytest.raises(NotImplementedError):
+        filters.minimum(src, 3, mode=("wrap",))

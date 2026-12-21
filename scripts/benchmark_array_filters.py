@@ -34,7 +34,7 @@ def main():
         morphology: runpy.run_path(args.original_morphology),
     }
     os.environ["QIM3D_BACKEND"] = "require"
-    _, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
+    adapter, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
     if lib is None:
         raise RuntimeError("Matching ChunkProcessing adapter and library required")
 
@@ -114,7 +114,11 @@ def main():
                 output=dtype,
             )
     compare("sobel", filters, "sobel", "sobel_volume_f32", f)
-    compare("sobel-u16", filters, "sobel", "sobel_volume_u16")
+    if _chunkprocessing._has_round_two(adapter):
+        # Keep the reference sum of squares in range for the widened profile.
+        compare("sobel-u16-wide", filters, "sobel", "sobel_wide_volume_u16", a % 8)
+    else:
+        compare("sobel-u16", filters, "sobel", "sobel_volume_u16")
     for side in (5, 6, 7, 9):
         compare(
             f"maximum-{side}", filters, "maximum", "rectangle_volume_u16", size=side

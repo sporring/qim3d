@@ -149,10 +149,10 @@ def test_layouts(fallback, volume, tmp_path):
 @pytest.mark.parametrize(
     "options",
     [
-        {"size": 3, "axes": (0, 2), "mode": ("nearest", "wrap")},
+        {"size": 3, "axes": (0, 2), "mode": ("nearest", "grid-wrap")},
         {"size": 3, "mode": "grid-wrap"},
         {"footprint": np.eye(3, dtype=np.uint8)[None]},
-        {"size": 3, "output": np.float32},
+        {"size": 3, "output": np.int32},
     ],
 )
 def test_maximum_options(fallback, volume, options):
@@ -178,7 +178,7 @@ def test_validation_and_outputs(fallback, volume):
         filters.maximum(volume, 3, output=out)
     for dest in (
         np.empty_like(volume, order="F"),
-        np.empty_like(volume, dtype=float),
+        np.empty_like(volume, dtype=np.int32),
         volume,
     ):
         expected = ndimage.maximum_filter(volume, 3)
@@ -320,7 +320,7 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
         np.testing.assert_array_equal(fn(a, 3), reference(a, 3), strict=True)
     for options in (
         dict(mode="grid-wrap"),
-        dict(output=np.int32 if name == "gaussian" else np.float64),
+        dict(output=np.int32),
     ):
         np.testing.assert_array_equal(
             fn(volume, 3, **options), reference(volume, 3, **options), strict=True
@@ -568,3 +568,38 @@ def test_auto_mixed_gaussian_legacy_fallback(monkeypatch, volume):
     np.testing.assert_array_equal(
         out, ndimage.gaussian_filter(volume, 1, output=np.float64)
     )
+
+
+def test_prior_matched_binding(monkeypatch, volume):
+    from qim3d.filters import _chunkprocessing as cp
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("passed a revision 2 request to the older binding")
+
+    legacy = SimpleNamespace(
+        load_matched=unexpected,
+        label_into=unexpected,
+        grey_plan=unexpected,
+        median_plan=unexpected,
+        gaussian_derivative_into=unexpected,
+        gaussian_zyx_into=unexpected,
+    )
+    monkeypatch.setattr(cp, "_load", lambda path: (legacy, object()))
+    for name, options in [
+        ("maximum", dict(axes=(0, 2), mode=("nearest", "wrap"))),
+        ("maximum", dict(output=np.float32)),
+        ("median", dict(output=np.float64)),
+        ("minimum", dict(output=np.float64)),
+        ("gaussian", dict(order=1, output=np.float64)),
+    ]:
+        fn = getattr(filters, name)
+        monkeypatch.setenv("QIM3D_BACKEND", "auto")
+        expected = getattr(ndimage, name + "_filter")(volume, 3, **options)
+        np.testing.assert_array_equal(fn(volume, 3, **options), expected, strict=True)
+        monkeypatch.setenv("QIM3D_BACKEND", "require")
+        with pytest.raises(NotImplementedError):
+            fn(volume, 3, **options)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    out = np.empty_like(volume, dtype=float)
+    assert filters.Maximum(3, output=out)(volume) is out
+    np.testing.assert_array_equal(out, ndimage.maximum_filter(volume, 3))

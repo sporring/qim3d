@@ -75,6 +75,9 @@ class ConnectedComponents(LabeledVolume):
             connectivity (int, optional): Controls the squared distance of connectivity. Can range from 1 to 3.
 
         """
+        # This public API historically supplies a 3D connectivity structure.
+        if getattr(vol, "ndim", 3) != 3:
+            raise RuntimeError("structure and input must have equal rank")
         labels, count = _spatial.label(vol, connectivity)
         if labels.size:
             self._initialize(labels, count)
