@@ -26,6 +26,7 @@ from dask import delayed
 from PIL import Image, UnidentifiedImageError
 from pygel3d import hmesh
 
+from qim3d.io import _tiff
 from qim3d.io._txrm import _get_ole_data_type, read_ole_metadata, read_txrm
 from qim3d.utils import Memory
 from qim3d.utils._misc import find_similar_paths, get_file_size, sizeof, stringify_path
@@ -103,6 +104,9 @@ class DataLoader:
         # Get the number of TIFF series (some BigTIFF have multiple series)
         with tifffile.TiffFile(path) as tif:
             series = len(tif.series)
+            result = _tiff.read(path, tif, self.virtual_stack)
+            if result is not NotImplemented:
+                return result
 
         if self.virtual_stack:
             vol = tifffile.memmap(path)
@@ -232,9 +236,11 @@ class DataLoader:
             msg = f"The provided part of the filename for the TIFF stack matches multiple TIFF stacks: {unique_names}.\nPlease provide a string that is unique for the TIFF stack that is intended to be loaded"
             raise ValueError(msg)
 
-        vol = tifffile.imread(
-            [os.path.join(path, file) for file in tiff_stack], out="memmap"
-        )
+        paths = [os.path.join(path, file) for file in tiff_stack]
+        result = _tiff.read_stack(paths, self.virtual_stack)
+        if result is not NotImplemented:
+            return result
+        vol = tifffile.imread(paths, out="memmap")
 
         if not self.virtual_stack:
             vol = np.copy(vol)  # Copy to memory
@@ -844,6 +850,11 @@ def load(
     * **Raw/Binary:** VGI/VOL (`.vgi`), RAW (`.raw`)
     * **Cloud/Chunked:** Zarr (`.zarr`)
     * **Stacks:** Directories containing sequences of 2D images (TIFF or DICOM series).
+
+    With `CHUNKPROCESSING_TIFF_LIB` configured, automatic TIFF loading can
+    decode eager scalar images and slice directories with ChunkProcessing.
+    Virtual stacks and Deflate use tifffile. TIFF loading returns pixels
+    without geographic metadata.
 
     **Memory Management (Virtual Stack):**
 

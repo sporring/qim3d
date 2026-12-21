@@ -39,6 +39,7 @@ from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.uid import UID
 from pygel3d import hmesh
 
+from qim3d.io import _tiff
 from qim3d.utils._misc import stringify_path
 
 _logger = logging.getLogger(__name__)
@@ -92,7 +93,8 @@ class DataSaver:
             data (numpy.ndarray): The data to be saved
 
         """
-        tifffile.imwrite(path, data, compression=self.compression)
+        if _tiff.write([path], data, self.compression) is NotImplemented:
+            tifffile.imwrite(path, data, compression=self.compression)
 
     def save_tiff_stack(self, path: str | os.PathLike, data: np.ndarray):
         """
@@ -116,19 +118,23 @@ class DataSaver:
             # Get number of zero-fill values as the number of digits in the total number of slices
             zfill_val = len(str(no_slices))
 
-            # Create index list
-            idx = [slice(None)] * data.ndim
+            paths = (
+                os.path.join(path, self.basename + str(i).zfill(zfill_val) + extension)
+                for i in range(no_slices)
+            )
+            if (
+                _tiff.write(paths, data, self.compression, sliced_dim=self.sliced_dim)
+                is NotImplemented
+            ):
+                idx = [slice(None)] * data.ndim
+                for i, filepath in enumerate(paths):
+                    idx[self.sliced_dim] = i
+                    tifffile.imwrite(
+                        filepath, data[tuple(idx)], compression=self.compression
+                    )
 
-            # Iterate through each slice and save
-            for i in range(no_slices):
-                idx[self.sliced_dim] = i
-                sliced = data[tuple(idx)]
-                filename = self.basename + str(i).zfill(zfill_val) + extension
-                filepath = os.path.join(path, filename)
-                self.save_tiff(filepath, sliced)
-
-            pattern_string = (
-                filepath[: -(len(extension) + zfill_val)] + "-" * zfill_val + extension
+            pattern_string = os.path.join(
+                path, self.basename + "-" * zfill_val + extension
             )
 
             _logger.info(
@@ -437,6 +443,10 @@ def save(
     * **Volumes:** TIFF (`.tif`), NIfTI (`.nii`, `.nii.gz`), HDF5 (`.h5`)
     * **Cloud/Chunked:** Zarr (`.zarr`)
     * **Medical:** DICOM (`.dcm`) - *Saves as a series if a directory is provided.*
+
+    Automatic TIFF saves use tifffile. The optional ChunkProcessing writer
+    can be tested on new scalar images with `QIM3D_BACKEND=require` and
+    `CHUNKPROCESSING_TIFF_LIB` configured. It does not copy GeoTIFF tags.
 
     Args:
         path (str or os.PathLike):
