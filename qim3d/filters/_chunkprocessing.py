@@ -10,6 +10,9 @@ import numpy as np
 
 _logger = logging.getLogger(__name__)
 
+# Guard derivatives and older adapters without automatic smoothing selection.
+_GAUSSIAN_LIMIT = np.finfo(np.float64).max / 4
+
 
 def backend():
     mode = os.getenv("QIM3D_BACKEND", "auto")
@@ -162,7 +165,7 @@ def _compatible_values(src, operation, limit=None):
     if limit is not None and max(-low, high) > limit:
         return False
     if operation == "gaussian" and src.dtype == np.float64:
-        if max(-low, high) > np.finfo(np.float64).max / 4:
+        if max(-low, high) > _GAUSSIAN_LIMIT:
             return False
     if operation in ("gradient", "hessian", "structure_tensor"):
         # Allow room for derivative taps, and for products in the tensor.
@@ -276,15 +279,25 @@ def _dispatch(
         options = plan if plan is not None else kwargs
         buffers = _has_buffer_api(adapter)
         flat = plan is not None and "structure" not in plan
-        if buffers and (flat or operation in ("maximum", "minimum", "median")):
+        cval = options.get("cval")
+        smoothing = operation == "gaussian" and not any(kwargs.get("order", ()))
+        if smoothing and hasattr(adapter, "_needs_propagation"):
+            # The binding added auto without changing the ABI or signature.
+            # Let it choose once, including any necessary bounds scan.
+            kwargs["policy"] = "auto"
+        elif buffers and (flat or operation in ("maximum", "minimum", "median")):
             # One rank call, including NaNs and signed zeros, without a scan.
             options["policy"] = "propagate"
-        elif not _compatible_values(src, operation, limit) or (
-            "cval" in options and _negative_zero(src.dtype, options["cval"])
+        elif (
+            (cval is not None and _negative_zero(src.dtype, cval))
+            or (
+                operation == "gaussian"
+                and cval is not None
+                and abs(float(cval)) > _GAUSSIAN_LIMIT
+            )
+            or not _compatible_values(src, operation, limit)
         ):
-            # Fast finite smoothing is substantially cheaper. Derivatives
-            # and non-flat structures do not support propagation.
-            smoothing = operation == "gaussian" and not any(kwargs.get("order", ()))
+            # Only older smoothing bindings need explicit policy selection.
             if not (buffers and smoothing):
                 return _unsupported(selection, operation)
             kwargs["policy"] = "propagate"
@@ -751,8 +764,12 @@ def gaussian(a, sigma, dask, kwargs):
         and type(truncate) in (int, float)
         and 0 <= truncate < 2**60
         and isinstance(cval, (float, int, np.floating, np.integer))
-        and -np.finfo(np.float64).max / 4 <= cval <= np.finfo(np.float64).max / 4
+        and -np.finfo(np.float64).max <= cval <= np.finfo(np.float64).max
     ):
+        return _unsupported(selection, "gaussian")
+    if "constant" not in modes:
+        cval = 0
+    elif (a.dtype != np.float64 or any(orders)) and abs(float(cval)) > _GAUSSIAN_LIMIT:
         return _unsupported(selection, "gaussian")
     if radius is not None:
         radius = _axes(radius, n)

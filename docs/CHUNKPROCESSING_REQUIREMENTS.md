@@ -11,9 +11,12 @@ broader inventory, earlier observations and longer-term proposals.
 ChunkProcessing `ee442cf` closes #4–6. Matching integer derivatives,
 exceptional floating-point policies and positive-stride sampling are
 integrated. [Issue #9](https://github.com/sporring/ChunkProcessing/issues/9)
-covers the remaining views. The [Gaussian performance investigation](CHUNKPROCESSING_RESULTS.md#gaussian-propagation)
-is already underway in ChunkProcessing. Keep the numerical rules from
-issue #5 while optimizing the existing `policy="propagate"` option.
+covers the remaining views. The [optimized Gaussian propagation path](CHUNKPROCESSING_RESULTS.md#gaussian-propagation)
+is verified at `15437cc`. With `cf0ed66`, qim3d delegates matching
+Float32/64 smoothing to `gaussian_into(..., policy="auto")`. Derivatives
+remain separate. A future explicit binding capability flag would let
+older installations be identified without checking for the private
+`_needs_propagation` helper.
 
 Issue #8 is integrated at ChunkProcessing `1b2cb73`. See the
 [64-bit pixel contract](CHUNKPROCESSING.md#exact-int64-and-uint64-pixels)
@@ -37,8 +40,8 @@ EDT, nearest and linear sampling, affine and rotation plans. All have
 qim3d adapters. The matched extension also delivers corrected exterior
 weights, direct shear, floating splines, higher and mixed floating
 Gaussian derivatives, non-flat morphology, a bounds scan and complete
-library matching. The scan was slower here, so qim3d keeps its existing
-eligibility checks. Standalone dtype conversion belongs to qim3d.
+library matching. The automatic smoothing policy now owns its bounds check.
+Standalone dtype conversion belongs to qim3d.
 The goal is to replace image-processing calls made directly by qim3d.
 Other packages can continue to use SciPy.
 
@@ -95,8 +98,8 @@ real singleton axes when requested, but omit the synthetic Z axis.
 min/max plus nonfinite and negative-zero flags in one pass. The flags
 correctly detected a negative zero in the seeded Float32 test. The
 existing eligibility reductions were faster on both precisions on the M1.
-Keep the call available for clients needing finite-only extrema. Never
-reuse results across mutable calls.
+The automatic smoothing binding now uses this scan internally.
+Do not pre-scan those images in qim3d or reuse results across mutable calls.
 
 ## Boundary options requested for qim3d
 
@@ -134,7 +137,6 @@ image. Until an option is available, unsupported calls stay on SciPy.
 |---|---|---|
 | P0 | Matching wheel and scalar contracts | Ship paired builds with the delivered load-time check. Verify fused Gaussian fixtures and retain typed scalar comparisons. |
 | P1 | Gaussian → Otsu → strict mask → labels and boxes | Otsu estimator semantics remain. Labels and boxes delivered. |
-| In progress | Gaussian propagation performance | Restore ordinary finite throughput on mixed-sign Float32 and Float64 without extra image buffers. |
 | P2 | Borrowed filter views, writable destinations and reversed axes (#9) | See the [view requirements](CHUNKPROCESSING_REMAINING.md#6-borrowed-strided-inputs-and-destinations). |
 | P3 | Gaussian derivative orders above six | Establish independent accuracy budgets. |
 | P2 | Interpolation, transforms, remaining estimators and tensor optimization | Match coordinates, precision, pass order and public output layout. |

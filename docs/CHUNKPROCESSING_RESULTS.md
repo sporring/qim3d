@@ -2,12 +2,64 @@
 
 ## Gaussian propagation
 
-**In progress in ChunkProcessing.** At `ee442cf`, applying
-`policy="propagate"` unconditionally makes ordinary mixed-sign Float32 and
-Float64 smoothing roughly four times slower than original qim3d. The
-binding's shortcut handles nonnegative Float32 with positive weights.
-qim3d keeps its existing finite-data checks and selects propagation for
-nonfinite inputs, negative zero and potential Float64 pair overflow.
+**ChunkProcessing now chooses the smoothing kernel.** Verified the
+`policy="auto"` binding at `cf0ed66` through `qim3d.filters.gaussian`
+on qim3d `11244d6` plus this change. On the signed normal fixture,
+the public call ran **2.88×** as fast as original qim3d. The last
+column measures the same automatic policy directly in the binding.
+Both include the native bounds check when needed.
+
+| Input | Original median ms | Integrated warm-up ms | Integrated median ms | Speedup over original qim3d | Binding auto median ms |
+|---|---:|---:|---:|---:|---:|
+| Float32 positive | 14.15 | 5.07 | 4.91 | 2.88× | 4.94 |
+| Float32 mixed signs | 13.63 | 4.32 | 4.60 | 2.96× | 4.55 |
+| Float64 positive | 13.55 | 4.69 | 4.67 | 2.91× | 4.67 |
+| Float64 mixed signs | 14.51 | 5.60 | 5.20 | 2.79× | 5.18 |
+| Float64 normal | 14.06 | 4.98 | 4.88 | 2.88× | 4.97 |
+| Float64 normal with one NaN | 14.49 | 14.09 | 14.20 | 1.02× | 14.38 |
+| Float64 adjacent extreme blocks | — | 13.92 | 14.33 | — | 14.25 |
+
+For the normal fixture, forcing standard smoothing in the binding
+took 4.13 ms and forcing propagation took 13.64 ms. Small differences
+between binding and integrated timings include run-to-run variation.
+The preceding `15437cc` integration with host checks measured 2.92×
+on the same fixture in a separate run. The reason for changing dispatch
+is to maintain a single numerical policy and avoid duplicate scans.
+
+Run `python -B -m scripts.benchmark_gaussian_policy` with the
+[matched build](CHUNKPROCESSING.md#local-reproduction-and-status).
+The [driver](../scripts/benchmark_gaussian_policy.py) uses a 64×96×128
+volume, sigma 1, default radius 4, reflection, ZYX passes and one reused
+destination. It alternates route order over 12 rounds, reports the first
+and second calls separately and takes the median of the last ten.
+The public routes include argument validation, dispatch and scratch
+allocation. Each call overwrites a NaN-filled destination by identity.
+Execution used Apple M1, macOS arm64, one worker, Python 3.12.16,
+NumPy 2.5.5 and SciPy 1.18.1. Other processors remain unverified.
+
+Seed 16 supplies the positive and mixed-sign uniform data. Seed 42
+reproduces the three upstream Float64 normal fixtures. Compare complete
+ordinary results with original qim3d using absolute and relative tolerances
+of 1e−6 for Float32 and 1e−10 for Float64. Check exceptional outputs
+against the scalar line kernel by NaN location and every other bit.
+One NaN also matched original within tolerance. For adjacent blocks at
+±Float64 max, original produced 8,400 nonfinite samples. All native samples
+were finite, so no speedup is reported for that case.
+
+The optimized ZYX traversal uses the existing two planes (196,608 bytes
+for this Float64 shape) and three fixed arrays totaling 1,536 bytes.
+Reordered axes can use the line path. In 48 additional comparisons against
+the earlier propagation kernel at `ee442cf`, all NaN locations and all
+other bits matched across both precisions, four shapes and six boundary
+settings. The public dispatch tests check both automatic and required
+selection, an incomplete 64-element block, negative zero and extreme
+finite padding.
+
+### Earlier measurements at ee442cf
+
+Unconditional propagation on mixed-sign Float32 and Float64 took about
+four times as long as original qim3d. The integrated path already used
+the finite-data check.
 
 Speedups below divide original qim3d time by each candidate time.
 The integrated column includes qim3d validation and dispatch.
@@ -20,35 +72,9 @@ The other two columns call the matched adapter directly.
 | Float64 positive | 3.03× | 3.28× | 0.24× | 5.28 | 14.42 → 4.76 |
 | Float64 mixed signs | 3.05× | 3.39× | 0.24× | 4.72 | 14.62 → 4.80 |
 
-Reproduce with `python -B -m scripts.benchmark_gaussian_policy` using
-the [matched build](CHUNKPROCESSING.md#local-reproduction-and-status).
-The [driver](../scripts/benchmark_gaussian_policy.py) uses seed 16,
-a 64×96×128 volume, sigma 1, default radius 4, reflection, ZYX passes
-and one reused destination. It alternates route order over 12 rounds,
-reports first and second calls separately and takes the median of the
-last ten. Each call overwrites a NaN-filled destination by identity.
-Compare the complete output with original qim3d using absolute and
-relative tolerances 1e−6 for Float32 and 1e−10 for Float64. Measurements
-used Apple M1, macOS arm64, one worker, Python 3.12.16, NumPy 2.5.5,
-SciPy 1.18.1 and qim3d `a7a4201` plus this change.
-
 In a separate mixed-sign run, the current NumPy checks took 0.12 ms
 and 0.29 ms for Float32 and Float64. The binding's `float_bounds`
 took 0.27 ms and 0.56 ms respectively, best of four batches of 30.
-The additional cost of propagation on ordinary arrays exceeds 50 ms.
-
-### Follow-up for the ChunkProcessing thread
-
-Keep the existing `gaussian_into(src, sigma, out, *, policy="propagate", ...)`
-interface and the default policy for other consumers. Investigate whether
-finite mixed-sign Float32 and finite Float64 with safe pair sums can use
-the vectorized kernels under propagation. Preserve zero signs, constant
-fields, zero-weight exclusion, opposing infinities and finite bounds.
-Test near cancellation, both signs of zero, isolated NaNs, extreme finite
-pairs, explicit wide supports and per-axis mode sequences. Compare whole
-outputs and classifications to the checked path. Retain the current
-scratch bound and avoid a validity image. Report scan and filtering costs
-separately. Rerun the four cases above before removing the qim3d checks.
 
 ## Exact Int64 and UInt64 pixels
 

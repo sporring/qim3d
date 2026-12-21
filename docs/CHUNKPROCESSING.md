@@ -16,7 +16,7 @@ use a newer matched pair at `14dcd12`. The same selector controls
 NumPy. Older matched pairs still work for their existing operations.
 The [batched solver checks](CHUNKPROCESSING_RESULTS.md#batched-symmetric-eigensystems)
 use `a6a1ef9`. The [latest checks](CHUNKPROCESSING_REMAINING.md#whole-array-integration)
-use `ee442cf`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
+use `cf0ed66`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
 
 ## Whole-array buffer extensions
 
@@ -35,9 +35,9 @@ These additions apply in auto and require. Original remains the control.
   rolling scratch. Verify its byte bound, both signs, exact ties, mixed
   orders and identity of caller buffers. Smoothing keeps its typed passes.
 * Request `policy="propagate"` for matching Float32/64 flat rank filters
-  and flat grey plans, including fast paths. For smoothing, keep the
-  vectorized path for ordinary finite data. Use propagation for nonfinite
-  data, negative zero and unsafe Float64 pair sums. See the
+  and flat grey plans, including fast paths. For matching floating
+  smoothing request `policy="auto"` on `cf0ed66` so ChunkProcessing
+  handles nonfinite data, negative zero and unsafe Float64 pair sums. See the
   [policy measurements](CHUNKPROCESSING_RESULTS.md#gaussian-propagation).
   Active NaNs propagate regardless of sign. Excluded votes and zero-weight
   taps do not contribute. Rank −0 before +0. Smooth opposing infinities
@@ -227,9 +227,9 @@ rules stay unchanged. Gate these additions on the matched release.
   Preserve exact integers, floating tolerances above, output identity and
   disjoint storage. Test asymmetric supports and compound operations.
   Two-pass plans use the binding's bounded row cache.
-* Compare `float_bounds(lib, src)` with existing eligibility reductions
-  before replacing them. The current NumPy checks were faster locally
-  and remain in use. No image-sized mask is needed.
+* The earlier NumPy eligibility reductions remain in use for this
+  older release. Current floating smoothing delegates the bounds scan
+  to the binding. Neither path requires an image-sized mask.
 
 ## Whole-volume segmentation and sampling
 
@@ -456,11 +456,27 @@ axes need one plane, which is the size of the 2D image. Threshold retains
 its original rank.
 
 Current Float32/64 flat ranks and flat morphology use the propagating
-kernels directly. For Gaussian smoothing use scalar reductions without
-a temporary image. Select propagation for nonfinite samples, negative
-zero or Float64 values above one quarter of the maximum magnitude.
-Read the sign of a zero padding value after conversion. Older bindings
-defer exceptional requests to SciPy. Never scan data when the library
+kernels directly. For matching Float32/64 smoothing on ChunkProcessing
+`cf0ed66`, pass `policy="auto"` to `gaussian_into` or its ZYX alias,
+including selected axes and mode sequences. Both qim3d auto and require
+use this numerical policy. Keep validation, pass order, public dtypes,
+output identity and the local identity shortcut. The binding selects
+the kernel with at most one native bounds scan. Do no preliminary
+image reductions in qim3d. Check scan counts at the ABI, including zero
+for identity and decisive padding. Keep derivative eligibility separate.
+Do not pass the policy for integer images, mixed output or derivatives.
+
+The adapter revision and function signature did not change. Check for
+the private binding helper `_needs_propagation` without calling it.
+Preserve the earlier selection for older pairs without retrying a failed
+native call. The binding selects propagation
+for nonfinite samples, negative zero and Float64 magnitude above one
+quarter of the maximum, including applicable finite constant padding.
+Test the selected symbols on 3D images, including a partial 64-element
+block. Compare NaN locations and all other bits against the line kernel.
+Ordinary smoothing allows small rounding errors even on constant inputs.
+It does not guarantee exact local bounds. Bindings without propagation
+support defer exceptional requests to SciPy in auto. Never scan data when the library
 is absent or for integer, Boolean or threshold calls.
 Compare finite extrema and median exactly. For normalized Gaussian
 fixtures use absolute and relative tolerances of 1e-6 for Float32 and

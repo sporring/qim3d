@@ -182,3 +182,110 @@ def test_layout_limits(native):
         with pytest.raises(NotImplementedError):
             fn(src, 3, output=dst[..., 0])
     assert (dst == 42).all()
+
+
+@pytest.mark.parametrize("selection", ["auto", "require"])
+def test_float64_gaussian_dispatch(native, monkeypatch, selection):
+    adapter, lib = native
+    monkeypatch.setenv("QIM3D_BACKEND", selection)
+    src = np.random.default_rng(42).normal(size=(5, 7, 73))
+    dst = np.empty_like(src)
+    regular = "cp_v1_gaussian_volume_f64"
+    with patch.object(lib, regular, wraps=getattr(lib, regular)) as call:
+        assert filters.gaussian(src, 1, output=dst) is dst
+        call.assert_called_once()
+    np.testing.assert_allclose(
+        dst, ndimage.gaussian_filter(src, 1), atol=1e-12, rtol=1e-12
+    )
+
+    # A mode tuple with one line of scratch forces the scalar reference.
+    limit = np.finfo(np.float64).max
+    expected = np.empty_like(src)
+    symbol = "cp_v1_gaussian_propagate_f64"
+    for value, mode, cval in (
+        (np.nan, "reflect", 0),
+        (-0.0, "reflect", 0),
+        (limit, "reflect", 0),
+        (1.0, "constant", -0.0),
+        (1.0, "constant", limit),
+        (1.0, ("mirror", "constant", "nearest"), -limit),
+    ):
+        src[2, 3, 64] = value
+        modes = (mode,) * src.ndim if isinstance(mode, str) else mode
+        adapter.gaussian_into(
+            lib,
+            src,
+            1,
+            expected,
+            mode=modes,
+            cval=cval,
+            policy="propagate",
+            scratch=np.empty(max(src.shape)),
+        )
+        with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as call:
+            assert filters.Gaussian(1, mode=mode, cval=cval, output=dst)(src) is dst
+            call.assert_called_once()
+        valid = ~np.isnan(expected)
+        np.testing.assert_array_equal(np.isnan(dst), ~valid)
+        np.testing.assert_array_equal(dst[valid].view("u8"), expected[valid].view("u8"))
+
+
+@pytest.mark.parametrize("dtype,kind", [("f4", "f32"), ("f8", "f64")])
+def test_gaussian_auto_policy(native, monkeypatch, dtype, kind):
+    adapter, lib = native
+    src = np.linspace(-1, 1, 5 * 67, dtype=dtype).reshape(5, 67)
+    out = np.empty_like(src)
+    scan = "cp_v1_float_bounds_" + kind
+
+    def unexpected(*args):
+        pytest.fail("qim3d pre-scanned a floating smoothing request")
+
+    monkeypatch.setattr(cp, "_compatible_values", unexpected)
+    monkeypatch.setattr(cp, "_negative_zero", unexpected)
+    for sigma, opts, scans in [
+        (1, {}, 1),
+        (0, {}, 0),
+        (1, dict(mode="constant", cval=-0.0), 0),
+        (1, dict(axes=(1, 0), mode=("mirror", "nearest"), cval=-0.0), 1),
+        (1, dict(axes=(1, 0), mode=("mirror", "constant"), cval=2), 1),
+    ]:
+        name = "gaussian_into" if "mode" in opts else "gaussian_zyx_into"
+        with (
+            patch.object(lib, scan, wraps=getattr(lib, scan)) as bounds,
+            patch.object(adapter, name, wraps=getattr(adapter, name)) as call,
+        ):
+            assert filters.gaussian(src, sigma, output=out, **opts) is out
+            call.assert_called_once()
+            assert call.call_args.kwargs["policy"] == "auto"
+            assert bounds.call_count == scans
+            if scans:
+                assert bounds.call_args.args[:2] == (src.ctypes.data, src.size)
+        np.testing.assert_allclose(
+            out, ndimage.gaussian_filter(src, sigma, **opts), atol=1e-6, rtol=1e-6
+        )
+
+    # Even on the exceptional Float32 path there must be no second scan.
+    src[2, 33] = np.nan
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with patch.object(lib, scan, wraps=getattr(lib, scan)) as bounds:
+        assert filters.Gaussian(1, output=out)(src) is out
+        bounds.assert_called_once()
+    np.testing.assert_allclose(
+        out, ndimage.gaussian_filter(src, 1), atol=1e-6, rtol=1e-6
+    )
+
+
+def test_gaussian_derivatives_retain_eligibility(native):
+    _, lib = native
+    src = np.arange(35, dtype="f8").reshape(5, 7)
+    with patch.object(
+        lib, "cp_v1_float_bounds_f64", wraps=lib.cp_v1_float_bounds_f64
+    ) as scan:
+        for order in (1, 2):
+            expected = ndimage.gaussian_filter(src, 1, axes=1, order=order)
+            np.testing.assert_allclose(
+                filters.gaussian(src, 1, axes=1, order=order), expected, atol=1e-12
+            )
+            with pytest.raises(NotImplementedError):
+                filters.gaussian(np.full_like(src, np.nan), 1, axes=1, order=order)
+        scan.assert_not_called()

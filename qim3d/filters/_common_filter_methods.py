@@ -443,8 +443,10 @@ def gaussian(
     signed Float64 partials, round once to nearest even and clip to the
     output range. Request floating output to retain negative derivatives
     on unsigned images. For floating smoothing, contributing NaNs or
-    opposing infinities yield NaN. Exceptional samples and negative zero
-    can require a slower kernel that skips zero-weight taps.
+    opposing infinities yield NaN. Exceptional samples, negative zero and
+    extreme Float64 magnitudes in the image or constant padding can require
+    a slower kernel that skips zero-weight taps. Ordinary finite smoothing
+    can introduce small rounding differences even on a constant image.
     A single same-type floating first partial in increasing
     axis order uses the optimized reflect or nearest kernel. Higher and mixed
     orders preserve the requested pass order.

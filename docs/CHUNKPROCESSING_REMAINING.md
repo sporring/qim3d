@@ -14,7 +14,26 @@ Dask scheduling model. No streaming interface is requested.
 
 ## Whole-array integration
 
-Tested qim3d `a7a4201` plus this change against the release build and
+Verified qim3d `11244d6` plus this change against ChunkProcessing
+`cf0ed66` on macOS arm64. For matching Float32/64 Gaussian smoothing
+the binding owns the [numerical policy](CHUNKPROCESSING_RESULTS.md#gaussian-propagation).
+Both auto and require pass `policy="auto"` and avoid qim3d image scans.
+Tests verify a single native scan on ordinary and exceptional images,
+zero scans on identity and decisive padding, and separate derivative
+eligibility. Older pairs keep their earlier behavior.
+
+| Check | Result |
+|---|---|
+| Six targeted suites with native checks enabled | 412 passed |
+| Guarded subset below | 134 passed in auto and 134 in require |
+| Filters without the library | 56 passed and 205 skipped |
+| Filters against the previous adapter at `15437cc` | 259 passed with two new auto-policy checks deselected |
+
+The suites overlap. Focused tests set their own modes.
+
+### Initial verification for issues 4–6
+
+Tested qim3d `11244d6` against the release build and
 matching Python adapter from ChunkProcessing `ee442cf` on macOS arm64.
 The array revision stayed at 2. A positive revision check alone would
 enable unsupported requests on earlier installations. See the
@@ -29,10 +48,7 @@ and [regression cases](../tests/filters/test_chunkprocessing_buffers.py).
 | Offline repository suite | 638 passed with native tests enabled. Four local HTTP and two external DOI tests excluded. |
 | Older matched pair `a555dd2` | Six automatic fallbacks matched original byte for byte and all six strict calls refused. |
 
-The guarded command below includes the 18 new tests. The suites overlap.
-The [Gaussian performance investigation](CHUNKPROCESSING_RESULTS.md#gaussian-propagation)
-is in progress upstream. Keep the local finite-data check until the
-propagating implementation has comparable cost for ordinary data.
+### Reproduce the current guarded subset
 
 Run the guard with the matched adapter and library configured. Exclude
 deliberate reference and fallback tests from this command.
@@ -295,10 +311,10 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
   requested ID. A 3D query costs 49 bytes per ID on a 64-bit host before
   Python conversion. Consider a single-ID bounds operation only after
   measuring sparse high IDs. Labels are mutable, so cached bounds can age.
-* Flat rank filters now avoid scanning values. `_compatible_values` can
-  still read a floating image three times for smoothing. Sampling also
-  scans coordinates. Keep the current reductions until a combined scan
-  wins on the relevant targets. `_safe_heights` checks source extrema on
+* Flat rank filters avoid scanning values. Current floating smoothing
+  uses at most one native scan. Earlier bindings and derivatives still
+  use qim3d checks. Sampling also scans coordinates.
+  `_safe_heights` checks source extrema on
   older typed integer paths. Revision 2 widens directly. Account for these passes in public benchmarks.
 * Structure tensor is opt-in. The default noise path uses a seeded Float64
   volume and integer inputs first convert to Float32. Keep component order
@@ -382,8 +398,8 @@ check exact half ties and verify original input and destination addresses.
 **Closed and integrated in issue #5.** Use `policy="propagate"` for
 Float32/64 flat rank and morphology calls. Active NaNs propagate regardless
 of sign. Excluded votes do not count. Negative zero precedes positive zero.
-For smoothing use the propagating path for exceptional inputs, negative
-zero and possible pair overflow. Skip zero-weight taps. Opposing infinities
+For matching floating smoothing use `policy="auto"`. The binding chooses
+propagation for exceptional inputs, negative zero and possible pair overflow. Skip zero-weight taps. Opposing infinities
 produce NaN and a single infinity sign dominates. Check classification and
 zero signs independently of finite tolerances. Derivatives, non-flat
 structures, Sobel and sampling retain separate eligibility limits.
