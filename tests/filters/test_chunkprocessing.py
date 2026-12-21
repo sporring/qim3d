@@ -155,7 +155,9 @@ def test_layouts(fallback, volume, tmp_path):
         {"size": 3, "output": np.int32},
     ],
 )
-def test_maximum_options(fallback, volume, options):
+def test_maximum_options(monkeypatch, volume, options):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
     np.testing.assert_array_equal(
         filters.Maximum(**options)(volume),
         ndimage.maximum_filter(volume, **options),
@@ -368,10 +370,7 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
         volume.astype(volume.dtype.newbyteorder("S")),
     ):
         np.testing.assert_array_equal(fn(a, 3), reference(a, 3), strict=True)
-    for options in (
-        dict(mode="grid-wrap"),
-        dict(output=np.int32),
-    ):
+    for options in (dict(mode="grid-wrap", output=np.int32), dict(output=np.int32)):
         np.testing.assert_array_equal(
             fn(volume, 3, **options), reference(volume, 3, **options), strict=True
         )
@@ -516,6 +515,14 @@ def test_negative_zero_exterior(fallback):
 def test_expanded_options_without_library(monkeypatch, volume):
     monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    for name in ("minimum", "median", "gaussian"):
+        fn = getattr(filters, name)
+        ref = getattr(ndimage, name + "_filter")
+        np.testing.assert_array_equal(
+            fn(volume, 3, mode="grid-wrap"),
+            ref(volume, 3, mode="grid-wrap"),
+            strict=True,
+        )
     for opts in (
         {"size": 2},
         {"size": (3, 3, 3)},
@@ -579,21 +586,22 @@ def test_output_precision_and_single_derivative(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["u4", "i4"])
-def test_sobel_directional_policy(monkeypatch, kind):
+def test_legacy_integer_sobel(monkeypatch, kind):
     from qim3d.filters import _chunkprocessing as cp
 
-    dtype = np.dtype(kind)
-    info = np.iinfo(dtype)
-    # Exercise both known directional policies independently of the test host.
-    for expected, answers in (
-        ("wrap", [4, -4 if kind == "i4" else 2**32 - 4]),
-        ("saturate", [info.max, info.min]),
-        (None, [info.min, info.min]),
-    ):
-        monkeypatch.setattr(
-            ndimage, "sobel", lambda a, axis: np.array([[answers.pop(0)]], dtype)
-        )
-        assert cp._sobel_policy.__wrapped__(dtype) == expected
+    def unexpected(*args, **kwargs):
+        pytest.fail("the older solver would wrap integer intermediates")
+
+    adapter = SimpleNamespace(tensor_plan=unexpected, sobel_magnitude_into=unexpected)
+    monkeypatch.setattr(cp, "_load", lambda path: (adapter, object()))
+    step = np.array([[0, 2**30 + 1]], dtype=kind)
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    expected = filters.sobel(step)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    np.testing.assert_array_equal(filters.sobel(step), expected, strict=True)
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(NotImplementedError):
+        filters.sobel(step)
 
 
 def test_float64_invalid_destinations(fallback):

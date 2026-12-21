@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 import tracemalloc
-from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -715,20 +714,16 @@ def test_integer_sobel(native, dtype, shape, monkeypatch):
     )
     a.flags.writeable = False
     before = a.copy()
-    with np.errstate(invalid="ignore"):
-        expected = np.sqrt(sum(ndimage.sobel(a, i) ** 2 for i in range(a.ndim)))
-        symbol = f"cp_v1_sobel_volume_{dtype[0]}{info.bits}"
-        symbols = [symbol]
-        if info.bits == 32:
-            symbols.append(symbol.replace("sobel_", "sobel_saturate_"))
-        with ExitStack() as stack:
-            calls = [
-                stack.enter_context(patch.object(lib, sym, wraps=getattr(lib, sym)))
-                for sym in symbols
-            ]
-            out = filters.Sobel()(a)
-            assert sum(spy.call_count for spy in calls) == 1
-            call = next(spy for spy in calls if spy.called)
+    # Reference directions fit in Int64. Square as Python integers so even
+    # the sum of three full-range UInt32 directions cannot overflow.
+    squares = sum(
+        ndimage.sobel(a, i, output=np.int64).astype(object) ** 2 for i in range(a.ndim)
+    )
+    expected = np.sqrt(squares.astype(np.float64)).astype(np.sqrt(a[:0]).dtype)
+    symbol = f"cp_v1_sobel_wide_volume_{dtype[0]}{info.bits}"
+    with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as call:
+        out = filters.Sobel()(a)
+        call.assert_called_once()
     assert call.call_args.args[3:7] == (a.ctypes.data, a.size, a.ndim, out.ctypes.data)
     np.testing.assert_array_equal(out, expected, strict=True)
     np.testing.assert_array_equal(a, before)
@@ -737,6 +732,11 @@ def test_integer_sobel(native, dtype, shape, monkeypatch):
 def test_signed_sobel_errstate(native, monkeypatch):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     src = np.array([[0, 3]], dtype=np.int8)
+    with np.errstate(invalid="raise"):
+        np.testing.assert_array_equal(
+            filters.sobel(src), np.full(src.shape, 12, np.float16), strict=True
+        )
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
     with np.errstate(invalid="raise"), pytest.raises(FloatingPointError):
         filters.sobel(src)
     with pytest.warns(RuntimeWarning, match="sqrt"):
@@ -946,10 +946,8 @@ def test_structured_morphology(native, dtype, monkeypatch):
     src = rng.integers(30, 180, size=(3, 5, 7)).astype(dtype)
     src.flags.writeable = False
     out = np.empty_like(src)
-    symbol = (
-        "cp_v1_structured_volume_"
-        + {"u1": "u8", "i2": "i16", "f4": "f32", "f8": "f64"}[dtype]
-    )
+    prefix = "structured" if src.dtype.kind == "f" else "structured_wide"
+    symbol = f"cp_v1_{prefix}_volume_{dtype[0]}{src.itemsize * 8}"
     for kernel in [3, rng.random((2, 3, 4)) > 0.4]:
         fp = np.ones((3, 3, 3), bool) if isinstance(kernel, int) else kernel
         heights = rng.integers(-4, 5, size=fp.shape)
@@ -959,6 +957,18 @@ def test_structured_morphology(native, dtype, monkeypatch):
         opts = dict(structure=heights, mode="constant", cval=48)
         for public, ref in GREY.items():
             expected = getattr(ndimage, ref)(src, footprint=fp, **opts)
+            if src.dtype.kind in "iu":
+                # Top-hat subtraction can be negative at a constant border.
+                with monkeypatch.context() as legacy:
+                    legacy.setenv("QIM3D_BACKEND", "original")
+                    np.testing.assert_array_equal(
+                        getattr(morphology, public)(src, kernel, **opts),
+                        expected,
+                        strict=True,
+                    )
+                limits = np.iinfo(src.dtype)
+                wide = getattr(ndimage, ref)(src.astype(np.int64), footprint=fp, **opts)
+                expected = wide.clip(limits.min, limits.max).astype(src.dtype)
             with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as spy:
                 assert (
                     getattr(morphology, public)(src, kernel, output=out, **opts) is out

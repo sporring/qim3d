@@ -261,11 +261,7 @@ def _dispatch(
 
     if plan is not None:
         if "structure" in plan:
-            if (
-                src.dtype.kind in "iu"
-                and selection == "require"
-                and _has_round_two(adapter)
-            ):
+            if src.dtype.kind in "iu" and _has_round_two(adapter):
                 plan["arithmetic"] = "wide"
             elif src.dtype == np.uint32 or not _safe_heights(src, operation, plan):
                 return _unsupported(selection, operation)
@@ -288,16 +284,10 @@ def _dispatch(
     ):
         return _unsupported(selection, operation)
     if operation == "sobel" and src.dtype.kind in "iu":
-        if not _has_analysis_api(adapter):
+        if not _has_round_two(adapter):
             return _unsupported(selection, operation)
         dtype = np.sqrt.resolve_dtypes((src.dtype, None))[1]
-        if selection == "require" and _has_round_two(adapter):
-            kwargs["directional"] = "wide"
-        elif src.itemsize == 4:
-            policy = _sobel_policy(src.dtype)
-            if policy is None:
-                return _unsupported(selection, operation)
-            kwargs["directional"] = policy
+        kwargs["directional"] = "wide"
     # Allocate only after confirming the requested dtype pair is supported.
     if not isinstance(out, np.ndarray):
         out = np.empty(src.shape, dtype=dtype)
@@ -317,15 +307,6 @@ def _dispatch(
         result = call(lib, src, *args, dst, **kwargs)
     if result is not dst:
         raise RuntimeError("ChunkProcessing returned an unexpected destination")
-    if (
-        operation == "sobel"
-        and kwargs.get("directional") != "wide"
-        and src.dtype.kind == "i"
-        and np.geterr()["invalid"] != "ignore"
-        and np.isnan(out.min())
-    ):
-        # Preserve NumPy's warning or exception for a wrapped negative sum.
-        np.sqrt(out.dtype.type(-1))
     _logger.debug("%s executed by ChunkProcessing", operation)
     return out
 
@@ -387,17 +368,45 @@ def _output_dtype(a, out):
         if dtype.metadata is not None or (isinstance(out, str) and dtype.kind == "b"):
             return None
         return dtype
-    if (
-        _dense(out)
-        and out.shape == a.shape
-        and out.flags.writeable
-        and not np.shares_memory(a, out)
-    ):
+    if type(out) is np.ndarray:
+        if out.shape != a.shape:
+            raise RuntimeError("output shape not correct")
+        if not out.flags.writeable:
+            raise ValueError("output array is read-only")
+    if _dense(out) and not np.shares_memory(a, out):
         return out.dtype
     return None
 
 
 _MODES = ("reflect", "nearest", "constant", "mirror", "wrap")
+
+
+_FILTER_ALIASES = {
+    "grid-mirror": "reflect",
+    "grid-wrap": "wrap",
+    "grid-constant": "constant",
+}
+
+
+def _filter_mode(mode):
+    # These synonyms apply to filters only. Interpolation has distinct grid modes.
+    if type(mode) in (tuple, list):
+        return tuple(_FILTER_ALIASES.get(m, m) if type(m) is str else m for m in mode)
+    return _FILTER_ALIASES.get(mode, mode) if type(mode) is str else mode
+
+
+def _integer(value):
+    return (
+        int(value)
+        if isinstance(value, np.integer) and value.dtype.kind in "iu"
+        else value
+    )
+
+
+def _check_keywords(kwargs, supported):
+    for name in kwargs:
+        if name not in supported:
+            raise TypeError(f"Unexpected keyword argument '{name}'")
 
 
 def _volume(a, dask, *, integer64=False):
@@ -415,7 +424,9 @@ def _volume(a, dask, *, integer64=False):
 
 
 def _axes(value, ndim):
-    return tuple(value) if type(value) in (list, tuple) else (value,) * ndim
+    if type(value) in (list, tuple):
+        return tuple(map(_integer, value))
+    return (_integer(value),) * ndim
 
 
 def _rank_constant(dtype, value):
@@ -469,7 +480,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     selection = backend()
     if selection == "original":
         return NotImplemented
-    boundary = kwargs.get("mode", "reflect")
+    boundary = _filter_mode(kwargs.get("mode", "reflect"))
     per_axis = type(boundary) in (tuple, list)
     grey = operation in (
         "erosion",
@@ -480,12 +491,13 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
         "white_tophat",
     )
     if not (
-        kwargs.keys() <= {"mode", "origin", "output", "cval", "axes", "structure"}
-        and ("structure" not in kwargs or grey)
-        and _volume(a, dask, integer64=operation in ("minimum", "maximum", "median"))
-        and (size is None) != (footprint is None)
+        _volume(a, dask, integer64=not grey) and (size is None) != (footprint is None)
     ):
         return _unsupported(selection, operation)
+    supported = {"mode", "origin", "output", "cval", "axes"}
+    if grey:
+        supported.add("structure")
+    _check_keywords(kwargs, supported)
 
     out = kwargs.get("output")
     dtype = _output_dtype(a, out)
@@ -504,7 +516,8 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     ):
         return _unsupported(selection, operation)
     rank = len(axes)
-    origin = kwargs.get("origin", 0)
+    size = _integer(size)
+    origin = _integer(kwargs.get("origin", 0))
     if per_axis:
         if not (
             operation in ("minimum", "maximum")
@@ -556,12 +569,11 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
     if _integer64(a.dtype):
         return _unsupported(selection, operation)
     if footprint is not None:
-        if not (
-            type(footprint) is np.ndarray
-            and footprint.dtype == np.bool_
-            and footprint.ndim == rank
-        ):
+        if type(footprint) is not np.ndarray or footprint.dtype.kind not in "biuf":
             return _unsupported(selection, operation)
+        if footprint.ndim != rank:
+            raise RuntimeError("footprint rank must match the number of axes")
+        footprint = footprint.astype(bool, copy=False)
         shape = footprint.shape
     else:
         shape = size = _axes(size, rank)
@@ -575,12 +587,15 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
         if rank < a.ndim and len(origin) == rank:
             origin = tuple(value for _, value in sorted(zip(axes, origin)))
         axes = tuple(sorted(axes))
-    if not (
-        len(shape) == len(origin) == rank
-        and all(isinstance(i, (int, np.integer)) for i in (*shape, *origin))
-        and all(0 <= int(n) // 2 + int(o) < int(n) for n, o in zip(shape, origin))
-    ):
+    if len(shape) != rank or len(origin) != rank:
+        raise RuntimeError("sequence argument must have length equal to input rank")
+    if not all(type(i) is int for i in (*shape, *origin)) or min(shape) <= 0:
         return _unsupported(selection, operation)
+    if any(not 0 <= n // 2 + o < n for n, o in zip(shape, origin)):
+        # Separable extrema skip size-one axes, including their origins.
+        if operation in ("minimum", "maximum") and 1 in shape:
+            return _unsupported(selection, operation)
+        raise ValueError("invalid origin")
 
     plan = dict(size=size, footprint=footprint, origin=origin, mode=boundary, cval=cval)
     if kwargs.get("axes") is not None:
@@ -646,26 +661,6 @@ def tophat(volume, radius, background, dask):
     return result
 
 
-@lru_cache(maxsize=2)
-def _sobel_policy(dtype):
-    """Match the installed SciPy build's 32-bit directional stores."""
-    try:
-        from scipy.ndimage import sobel as direction
-    except ImportError:
-        return "wrap"
-    # Two opposed steps. Smoothing on the singleton axis multiplies by
-    # four, overflowing both signed and unsigned 32-bit destinations.
-    steps = np.array([[0], [2**30 + 1]], dtype=dtype)
-    up = int(direction(steps, 0)[0, 0])
-    down = int(direction(steps[::-1], 0)[0, 0])
-    limits = np.iinfo(dtype)
-    if (up, down) == (limits.max, limits.min):
-        return "saturate"
-    if (up, down) == (4, -4 if dtype.kind == "i" else 2**32 - 4):
-        return "wrap"
-    return None
-
-
 def sobel(a, dask):
     selection = backend()
     if selection == "original":
@@ -678,24 +673,26 @@ def sobel(a, dask):
 def _selected_axes(ndim, axes):
     if axes is None:
         return tuple(range(ndim))
-    axes = tuple(axes) if type(axes) in (tuple, list) else (axes,)
+    axes = (
+        tuple(map(_integer, axes)) if type(axes) in (tuple, list) else (_integer(axes),)
+    )
     if not all(type(i) is int and -ndim <= i < ndim for i in axes):
         return None
     axes = tuple(i % ndim for i in axes)
-    return axes if len(axes) == len(set(axes)) else None
+    if len(axes) != len(set(axes)):
+        raise ValueError("axes must be unique")
+    return axes
 
 
 def gaussian(a, sigma, dask, kwargs):
     selection = backend()
     if selection == "original":
         return NotImplemented
-    if not (
-        kwargs.keys()
-        <= {"mode", "output", "order", "truncate", "radius", "cval", "axes"}
-        and _volume(a, dask)
-        and a.dtype.kind != "b"
-    ):
+    if not _volume(a, dask) or a.dtype.kind == "b":
         return _unsupported(selection, "gaussian")
+    _check_keywords(
+        kwargs, {"mode", "output", "order", "truncate", "radius", "cval", "axes"}
+    )
 
     axes = _selected_axes(a.ndim, kwargs.get("axes"))
     if not axes:
@@ -706,11 +703,12 @@ def gaussian(a, sigma, dask, kwargs):
     truncate = kwargs.get("truncate", 4.0)
     radius = kwargs.get("radius")
     cval = kwargs.get("cval", 0)
-    boundary = kwargs.get("mode", "reflect")
+    boundary = _filter_mode(kwargs.get("mode", "reflect"))
     modes = _axes(boundary, n)
+    if not len(orders) == len(sigmas) == len(modes) == n:
+        raise RuntimeError("sequence argument must have length equal to input rank")
     if not (
-        len(orders) == len(sigmas) == len(modes) == n
-        and all(type(m) is str and m in _MODES for m in modes)
+        all(type(m) is str and m in _MODES for m in modes)
         and all(type(o) is int and 0 <= o <= 6 for o in orders)
         and all(type(s) in (int, float) and 0 <= s < 2**60 for s in sigmas)
         and type(truncate) in (int, float)
@@ -719,7 +717,25 @@ def gaussian(a, sigma, dask, kwargs):
         and -np.finfo(np.float64).max / 4 <= cval <= np.finfo(np.float64).max / 4
     ):
         return _unsupported(selection, "gaussian")
-    dtype = _output_dtype(a, kwargs.get("output"))
+    if radius is not None:
+        radius = _axes(radius, n)
+        if len(radius) != n:
+            raise RuntimeError("sequence argument must have length equal to input rank")
+        if any(s > 1e-15 and type(r) is int and r < 0 for s, r in zip(sigmas, radius)):
+            raise ValueError("Radius must be a nonnegative integer.")
+    out = kwargs.get("output")
+    dtype = _output_dtype(a, out)
+    if (
+        selection == "auto"
+        and max(sigmas) <= 1e-15
+        and dtype is not None
+        and dtype.kind in "biuf"
+    ):
+        # SciPy skips every pass, including derivatives at inactive scales.
+        if type(out) is np.ndarray:
+            np.copyto(out, a, casting="unsafe")
+            return out
+        return a.astype(dtype, copy=True)
     if dtype is None or (
         dtype != a.dtype
         and not (
@@ -760,9 +776,7 @@ def gaussian(a, sigma, dask, kwargs):
         limits = np.iinfo(dtype) if dtype.kind in "iu" else np.finfo(dtype)
         if not limits.min <= cval <= limits.max:
             return _unsupported(selection, "gaussian")
-    if radius is not None:
-        radius = _axes(radius, n)
-    elif truncate != 4:
+    if radius is None and truncate != 4:
         radius = tuple(int(truncate * s + 0.5) for s in sigmas)
     if radius is not None and (
         len(radius) != n or not all(type(r) is int and 0 <= r < 2**63 for r in radius)

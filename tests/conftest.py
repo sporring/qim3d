@@ -1,11 +1,47 @@
 """Fixtures shared across the test suite"""
 
+import builtins
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from qim3d.io import save
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--no-direct-scipy",
+        action="store_true",
+        help="Fail on direct SciPy imports from qim3d, including cached imports.",
+    )
+
+
+def _block_direct_scipy(monkeypatch):
+    original = builtins.__import__
+
+    def checked(name, globals=None, locals=None, fromlist=(), level=0):
+        caller = (globals or {}).get("__name__", "")
+        if (
+            not level
+            and (name == "scipy" or name.startswith("scipy."))
+            and (caller == "qim3d" or caller.startswith("qim3d."))
+        ):
+            pytest.fail(f"{caller} imported {name}")
+        return original(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", checked)
+
+
+def pytest_configure(config):
+    if config.getoption("--no-direct-scipy"):
+        patch = pytest.MonkeyPatch()
+        config.add_cleanup(patch.undo)
+        _block_direct_scipy(patch)
+
+
+@pytest.fixture
+def no_direct_scipy(monkeypatch, request):
+    if not request.config.getoption("--no-direct-scipy"):
+        _block_direct_scipy(monkeypatch)
 
 
 @pytest.fixture
@@ -30,6 +66,8 @@ def make_dataset(tmp_path):
         ...     folder = make_dataset(n=10, img_shape=(16, 16, 16))
 
     """
+
+    from qim3d.io import save
 
     def _make(folder=None, n=3, img_shape=(32, 32, 32)):
         folder = tmp_path if folder is None else Path(folder)

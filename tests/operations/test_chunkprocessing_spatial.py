@@ -514,3 +514,18 @@ def test_integer64_oblique_slice(native, monkeypatch, dtype, offset):
             )
     assert expected.any()
     np.testing.assert_array_equal(result, expected, strict=True)
+
+
+def test_channel_last_slice(monkeypatch, volume):
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    for invalid in (volume[0], volume[..., None, None], volume[..., None][..., :0]):
+        with pytest.raises(ValueError, match="ZYX"):
+            operations.get_random_slice(invalid, 3, 5, seed=42)
+    rgb = np.stack((volume, volume // 2, volume // 4), axis=-1)
+    actual = operations.get_random_slice(rgb, 3, 5, seed=42)
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    expected = np.stack(
+        [operations.get_random_slice(rgb[..., i], 3, 5, seed=42) for i in range(3)],
+        axis=-1,
+    )
+    np.testing.assert_array_equal(actual, expected, strict=True)

@@ -15,8 +15,43 @@ use a newer matched pair at `14dcd12`. The same selector controls
 `qim3d.processing.estimate_translation`. Its reference implementation uses
 NumPy. Older matched pairs still work for their existing operations.
 The [batched solver checks](CHUNKPROCESSING_RESULTS.md#batched-symmetric-eigensystems)
-use `a6a1ef9`. For the complete native suite use `1b2cb73`, which
-includes these features and [64-bit pixels](#exact-int64-and-uint64-pixels).
+use `a6a1ef9`. The [latest checks](CHUNKPROCESSING_REMAINING.md#python-migration-verification)
+use `a555dd2`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
+
+## Python-side migration contract
+
+On qim3d `57b0133` with ChunkProcessing `a555dd2`, keep all public
+signatures and the three backend modes. The following rules supersede
+the historical compatibility choices below.
+
+* In `auto` and `require` with revision 2 use widened integer Sobel
+  and non-flat morphology. Preserve output types. Check against widened
+  arithmetic on random data and both signs of extreme steps. Remove
+  the directional SciPy probe. Older bindings without widened Sobel
+  defer integer Sobel to the reference in auto. Keep `original` for
+  explicit comparisons, including overflow and floating error handling.
+* Normalize NumPy integer axes, sizes, origins, orders and radii to
+  Python integers. Map filter-only grid-mirror, grid-wrap and
+  grid-constant to reflect, wrap and constant. Do not change geometric
+  interpolation modes. Interpret real numeric footprint entries by
+  nonzero membership, converting only the kernel. Preserve public errors
+  for duplicate axes, incompatible lengths, invalid origins and output
+  shapes. Supplying size and footprint warns and uses the footprint.
+* In auto, return a final typed copy for zero Gaussian scales and a
+  correctly shaped empty result for a zoom that rounds down to zero.
+  Avoid native setup and reference imports for these cases. Require
+  continues to demand a real kernel. Do not write to read-only or
+  partially overlapping outputs on an unvalidated path.
+* For `sobel(vol, dask=True)` use dask-image's overlapping directional
+  filters, combine before computing and return a NumPy array. Preserve
+  the Dask reference arithmetic and test both input kinds at internal
+  and physical boundaries. Use zero normalized position for a singleton
+  warp axis. For channel-last random slices use only the three spatial
+  extents to choose a common plane. Leave interleaved channel reads on
+  the existing fallback until strided access is available.
+* Exercise public native workloads under a pytest guard on direct
+  SciPy imports from qim3d. Allow test or third-party imports. Keep
+  reference-only and no-library tests separate.
 
 ## Numerical decisions
 
@@ -63,8 +98,7 @@ including native status errors. A failed operation may have written part of
 a supplied output. Discard it. Never retry. Verify actual ABI entry in tests
 and benchmarks, since even a successful numerical comparison can hide fallback.
 
-Import SciPy only on the reference path and for the optional, cached
-32-bit Sobel compatibility probe. Keep Dask and scikit-image
+Import SciPy only on the reference path. Keep Dask and scikit-image
 imports inside the calls that use them. A fresh process must be able to
 import filters and morphology and execute compatible calls with SciPy
 blocked. Other qim3d modules and fallback paths still need SciPy.
@@ -100,16 +134,15 @@ Integer sources here are signed and unsigned 8, 16 and 32 bits.
   per object, and the virtual site (−1, 0) for all foreground. Keep the
   public ConnectedComponents volume rank check. Test gaps, compact labels,
   singleton axes and distances against enumeration.
-* For explicit `require` with this revision, select
+* In `auto` and `require` with this revision, select
   `sobel_magnitude_into(..., directional="wide")` for integer Sobel and
   `grey_plan(..., arithmetic="wide")` for integer non-flat morphology.
   Use signed Int64 directions, exact UInt128 sum of squares and a Float64
   root with one final cast. For morphology keep signed Int64 intermediates
   through both passes and saturate only the final value. Check opposite
   steps, extreme votes, compound operations and output identity. Use no
-  directional images and only bounded morphology rows. Automatic selection
-  retains the compatibility conventions below so installing a new library
-  cannot change overflow results.
+  directional images and only bounded morphology rows. Without the library,
+  auto can return the original overflow-prone results.
 
 Verify single native calls and borrowed storage, old matched adapters and
 failed requests before accepting timings relative to original qim3d.
@@ -149,7 +182,8 @@ rules stay unchanged. Gate these additions on the matched release.
   tolerances 2e−5 for Float32 and 1e−10 for Float64.
 * For all six grayscale morphology operations, pass `structure` to
   `grey_plan` with the original 3D footprint or matching dense kernel.
-  Keep increasing axes, origin, exterior votes and typed stores per pass.
+  For this older release keep increasing axes, origin, exterior votes
+  and typed stores per pass.
   Accept finite heights with safe intermediates. Exclude Boolean, UInt32,
   fractional heights on integer images and potentially overflowing votes.
   Preserve exact integers, floating tolerances above, output identity and
@@ -306,14 +340,14 @@ specified scratch. Check unsupported options before allocation.
   `(volume, size=None, footprint=None, dask=False, chunks="auto", **kwargs)`
   and their wrapper classes. Missing size and footprint raise RuntimeError
   in functions and ValueError at construction. For one scalar or per-axis
-  positive integer size, or one nonempty Boolean footprint of matching
-  rank, use `median_plan(lib, dtype, ...)` or
+  positive integer size, or one nonempty Boolean or real numeric footprint
+  of matching rank, use `median_plan(lib, dtype, ...)` or
   `grey_plan(lib, kind, dtype, ...)` then `plan.apply_into(src, out)`.
   Plans take `size`, `footprint`, integer `origin`, `mode` and `cval`.
   Rebuild offsets from the current footprint each call. Check anchor
   floor(size/2) + origin inside each axis. Even medians take the upper
   middle vote. Include exterior votes on real singleton axes. Preserve
-  SciPy's warnings for simultaneous size and footprint via fallback.
+  the warning for simultaneous size and footprint in qim3d.
   Keep direct centered size-three extrema and odd median fast paths
   where equivalent. Explicitly request reflection despite the standalone
   median's faster zero default. Single sparse extrema have no pixel scratch.
@@ -323,8 +357,8 @@ specified scratch. Check unsupported options before allocation.
   keep `(volume, kernel, method="scipy.ndimage", **kwargs)`, existing
   conversion and 3D validation. The historical method name selects the
   same footprint and boundary semantics under all backends. Use `grey_plan` with the corresponding
-  operation, including dilation's reversed offsets. Keep upper/lower
-  top-hat subtraction in the original dtype. Boolean hats use XOR with
+  operation, including dilation's reversed offsets. For non-flat integers on revision 2,
+  widen top-hat subtraction before clipping. Boolean hats use XOR with
   opening or closing in the destination. Compound scratch is bounded by
   the active depth span in XY planes or a row cache on thin volumes.
 * `filters.tophat(volume, dask=False, **kwargs)` estimates the background.
@@ -368,8 +402,9 @@ Neighborhoods, grayscale morphology and Gaussian support reflect, nearest,
 mirror, wrap and constant. Use finite representable constants, integral
 for integer rank filters. Allow `output=None`, a supported dtype specification or a writable,
 disjoint ndarray with the same shape, a supported dtype and dense storage.
-Return it by identity. Fall back in auto for aliases, other modes,
-unsupported footprints, keywords and conversions.
+Return it by identity. Fall back in auto for overlapping buffers,
+unsupported modes, footprints and conversions. Eligible filters reject
+unknown keywords with TypeError before loading the library.
 Keep Boolean results canonical, including logical true from noncanonical
 input bytes. No repacking or halo copies.
 
@@ -428,18 +463,15 @@ through each typed pass, using one scratch line of max(shape) output
 elements. Use automatic dispatch on the optimized spatial release. Keep older
 line kernels opt-in because of their measured cost. Test unit
 impulses, random values, reordered memory exclusions,
-explicit output identity and zero-sigma fallback. Compare to SciPy with
+explicit output identity and zero-sigma copies. Compare to SciPy with
 absolute and relative tolerances 1e-6 for Float32 and 1e-10 for Float64.
 
 For reflected 2D and 3D integer Sobel, use
-`sobel_magnitude_into(lib, src, out, directional=policy)`. Allocate the
-NumPy square-root dtype directly (Float16, Float32, Float64 for signed
-and unsigned 8, 16, 32 bits). In compatibility mode directions wrap at 8 and 16 bits. For
-32 bits check local SciPy directional stores once on tiny synthetic ramps
-before dispatch. Select wrap or saturation only when verified, and use
-the binding's wrap convention if SciPy is absent. Squares and sums wrap
-at source width. Check exact values, dtype, NaN positions, invalid sqrt
-handling and no directional buffers.
+`sobel_magnitude_into(lib, src, out, directional="wide")` on revision 2.
+Allocate the NumPy square-root dtype directly (Float16, Float32, Float64
+for signed and unsigned 8, 16, 32 bits). Verify the magnitudes against
+widened directional calculations and check that opposite steps have equal
+magnitude. Use no directional images in the native implementation.
 
 ### Gaussian derivatives and structure tensors
 
@@ -529,7 +561,8 @@ transpose components.
 ## Dask and verification
 
 Keep the existing `da.from_array(..., chunks=chunks)` when needed and
-`.compute()` for all four Dask spatial filters. dask-image maximum uses
+`.compute()` for Gaussian, maximum, minimum, median and Sobel. Combine
+Sobel directions before computing the graph. dask-image maximum uses
 `map_overlap` with real neighboring blocks, boundary "none" and local SciPy
 handling physical edges. Expanded blocks and trimming can cost additional
 memory. Calling a dense native filter per independent block without overlap

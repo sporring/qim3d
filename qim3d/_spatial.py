@@ -165,16 +165,22 @@ def _zoom_shape(src, zoom):
 
 
 def zoom(input, zoom, order, mode="constant", grid_mode=False, prefilter=True):
-    shape = None if cp.backend() == "original" else _zoom_shape(input, zoom)
+    selection = cp.backend()
+    shape = None if selection == "original" else _zoom_shape(input, zoom)
+    valid = (
+        shape is not None
+        and type(order) is int
+        and 0 <= order <= 5
+        and (order < 2 or prefilter is True)
+        and (mode, grid_mode) in (("constant", False), ("grid-constant", True))
+    )
+    if selection == "auto" and valid and min(shape) == 0 and cp._volume(input, False):
+        return np.empty(shape, dtype=input.dtype)
     binding = _binding(
         "zoom",
         input,
         order=order,
-        valid=shape
-        and type(order) is int
-        and (order < 2 or prefilter is True)
-        and min(shape) > 0
-        and (mode, grid_mode) in (("constant", False), ("grid-constant", True)),
+        valid=valid and min(shape) > 0,
     )
     if binding is not None:
         adapter, lib = binding

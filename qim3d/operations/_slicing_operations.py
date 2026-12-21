@@ -285,6 +285,8 @@ def get_random_slice(
     """
     Extracts an arbitrary 2D plane (slice) from the 3D volume at a random orientation and position.
 
+    For channel-last data, all channels use the same spatial plane.
+
     For dense Int64 and UInt64 volumes, the optional native sampler
     preserves integer precision above 2⁵³. Linear interpolation rounds
     once, with half ties away from zero. The SciPy path can differ for
@@ -293,14 +295,15 @@ def get_random_slice(
     This function samples a rectangular region from the volume by defining a random plane vector and origin point. It effectively acts as a "virtual camera" placed inside the volume at a random angle. This is particularly useful for data augmentation in machine learning, allowing a model to see the 3D structure from diverse angles rather than just the fixed orthogonal (XY, XZ, YZ) views.
 
     Args:
-        volume (np.ndarray): The input 3D volume.
+        volume (np.ndarray): The input volume in ZYX or ZYXC order.
         width (int): The width of the extracted slice in pixels.
         length (int): The length (height) of the extracted slice in pixels.
         seed (int, optional): A seed for the random number generator. Providing a value ensures that the same random slice can be reproduced. Defaults to `None`.
 
     Returns:
         slice2d (np.ndarray):
-            The extracted 2D image of shape `(width, length)`.
+            The extracted image of shape `(width, length)` with a trailing
+            channel axis when present in the input.
 
     !!! quote "Reference"
         This slicer is adapted from the
@@ -329,11 +332,13 @@ def get_random_slice(
         ![Random slices](../../assets/screenshots/random_slice-after.png)
     """
 
+    if volume.ndim not in (3, 4) or (volume.ndim == 4 and not volume.shape[-1]):
+        raise ValueError("Expected a ZYX volume or a ZYXC volume with channels")
     if seed is not None:
         np.random.seed(seed)
 
     # Build the slicer for this volume
-    slicer = _Slicer(volume.shape)
+    slicer = _Slicer(volume.shape[:3])
 
     # Randomize orientation and origin
     slicer.randomize(sampling_mode="random")

@@ -300,6 +300,8 @@ def curve_warp(
     """
     Applies a sinusoidal geometric distortion (warping) to the 3D volume along the Z-axis.
 
+    A single Z plane uses position zero and retains the requested offsets.
+
     This function displaces voxels in the X and/or Y directions based on their position along the Z-axis, following a sine wave pattern. This creates a "wavy" or "snake-like" deformation through the depth of the volume. It is primarily used for data augmentation to simulate non-rigid deformations or acquisition artifacts in training data.
 
     The displacement is calculated as:
@@ -354,7 +356,7 @@ def curve_warp(
     z, y, x = np.ogrid[0:n, 0:h, 0:w]
 
     # Normalize z for smooth oscillations
-    z_norm = z / (n - 1)  # Ranges from 0 to 1
+    z_norm = z / max(1, n - 1)  # Ranges from 0 to 1
 
     # Compute sinusoidal shifts
     x_amp = x_amp * np.sin(2 * np.pi * x_periods * z_norm + x_offset)
@@ -463,6 +465,8 @@ def center_twist(
     """
     Applies a geometric twist transformation to the volume around a central axis.
 
+    A singleton rotation axis contains only the initial, untwisted plane.
+
     This function progressively rotates the slices of the volume along the specified axis, creating a spiral or screw-like distortion. The rotation angle increases linearly from 0 degrees at the start of the axis to `rotation_angle` at the end. This is often used for data augmentation to simulate torsional deformation in biological samples or materials.
 
     Args:
@@ -522,7 +526,7 @@ def center_twist(
     coords = np.empty((3, n, h, w), np.float64)
     if axis == "z" or not axis:
         # Normalize
-        z_norm = z / (n - 1)
+        z_norm = z / max(1, n - 1)
         # Compute rotation angle per z-layer
         angles = np.radians(rotation_angle * z_norm)  # Convert to radians
 
@@ -535,7 +539,7 @@ def center_twist(
         coords[0] = z
     elif axis == "x":
         # Normalize
-        x_norm = x / (w - 1)
+        x_norm = x / max(1, w - 1)
         # Compute rotation angle per x-layer
         angles = np.radians(rotation_angle * x_norm)  # Convert to radians
 
@@ -548,7 +552,7 @@ def center_twist(
         coords[2] = x
     elif axis == "y":
         # Normalize
-        y_norm = y / (h - 1)
+        y_norm = y / max(1, h - 1)
         # Compute rotation angle per y-layer
         angles = np.radians(rotation_angle * y_norm)  # Convert to radians
 

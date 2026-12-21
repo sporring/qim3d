@@ -63,8 +63,8 @@ Threshold replaces a NumPy comparison.
 | Area | Functions / calls | Outstanding work for full-volume Python calls |
 |---|---:|---|
 | Gaussian, maximum, minimum, median | 4 / 4 | Matching integer Gaussian derivative output, orders above six, exceptional floats and unsupported dtype pairs. |
-| Sobel | 1 / 3 | Widened integer arithmetic in require. Decide compatibility rollout in qim3d. |
-| Grayscale morphology | 6 / 6 | Widened integer arithmetic in require. Consistent fallback belongs to qim3d. Non-flat Boolean inputs still use the reference path. |
+| Sobel | 1 / 3 | Widened integer arithmetic in auto and require with revision 2. Dask keeps reference arithmetic. |
+| Grayscale morphology | 6 / 6 | Widened integer arithmetic in auto and require with revision 2. Non-flat Boolean inputs still use the reference path. |
 | Geometry | 3 / 13 | Integer and floating splines integrated. Strided color channels and higher-order 3D rotations still use SciPy. |
 | Components | 3 / 5 | YX and ZYX labels and boxes integrated. Consider less parent storage for sparse masks and a single-ID bounds query. |
 | Distance | 1 / 1 | Exact YX and ZYX Float64 unit spacing integrated. Other layouts need fallback. |
@@ -457,8 +457,8 @@ pass before dispatch. The default typed binding wraps integer stores.
 signed and unsigned 8–32 bit images with integral heights. It uses Int64
 through both passes and the top-hat difference, saturating once at the
 destination. Query `plan.workspace_dtype` and `plan.workspace_bytes(shape)`
-for the widened row cache. qim3d uses this profile in require with revision 2.
-Auto retains the earlier compatibility policy.
+for the widened row cache. qim3d uses this profile in auto and require
+with revision 2. The reference path can still wrap.
 
 For UInt8 [0,1,2] and heights [0,4,0], the exact erosion is [−4,−3,−2].
 The widened UInt8 result is [0,0,0]. SciPy gave [0,0,1] and the default
@@ -496,10 +496,9 @@ and 32 in 3D), constant and signed inputs, and degenerate dimensions.
 **Delivered · Integer promotion.** The binding stores square roots
 directly into Float16/32/64 for signed and unsigned 8/16/32 bit inputs.
 Keep the explicit wrap and saturation variants for 32-bit directions.
-qim3d checks the installed SciPy build on tiny ramps once per 32-bit
-dtype in automatic mode. With revision 2 in require mode,
-`directional="wide"` uses Int64 directions and UInt128 squared sums,
-bypassing the probe. Opposite ramps give equal magnitudes.
+With revision 2, qim3d requests `directional="wide"` in auto and require.
+Int64 directions and UInt128 squared sums give equal magnitudes on
+opposite ramps. This choice requires no SciPy probe.
 
 ### One Gaussian derivative destination (delivered)
 

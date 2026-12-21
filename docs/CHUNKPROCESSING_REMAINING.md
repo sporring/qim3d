@@ -12,6 +12,49 @@ other packages, user-supplied pipeline callbacks and new public APIs are
 outside the removal decision. Keep whole-array calls and the current
 Dask scheduling model. No streaming interface is requested.
 
+## Python migration verification
+
+Tested qim3d `57b0133` plus this change on macOS arm64 with a matched
+ChunkProcessing `a555dd2` release build, Python 3.12.16, NumPy 2.5.5 and
+SciPy 1.18.1. See the [Python contract](CHUNKPROCESSING.md#python-side-migration-contract)
+and [regression cases](../tests/filters/test_backend_contract.py).
+
+| Check | Result |
+|---|---|
+| Public subset and focused checks with direct imports blocked | 111 passed in auto and 111 in require. No direct SciPy import from qim3d. |
+| Filters, morphology, operations, segmentation, generation and processing | 389 passed with native tests enabled. Without the adapter and library, 143 passed and 246 skipped. |
+| Repository suite with native checks enabled | 620 passed. Omitted four local HTTP server and two external DOI tests. |
+| Repeat of the 1,194 comparisons below in auto | 1,011 exact matches, three floating matches within tolerance, 130 matching exception types and 50 intentional differences in non-flat morphology. |
+
+All 72 UInt16 non-flat cases matched independent integer vote enumeration
+with final clipping in both auto and require. On a UInt32 step from zero to
+2³²−1, both native modes return the exact 2D reflected Sobel magnitude
+17,179,869,180. Original returned 1 here. **Installing the native library
+can change integer results** where the reference path overflows. Missing
+libraries in auto and explicit original still use the reference arithmetic.
+
+The suites overlap. The original 101 public tests use the selected mode.
+Ten focused cases set their own mode to check strict execution, local
+outputs, validation and Dask behavior. The [pytest guard](../tests/conftest.py)
+checks direct Python import statements from qim3d, even for cached modules.
+It allows reference imports in tests and imports by other packages. It
+does not measure native calls. Use the separate ABI tests for that.
+
+Run the guard with the matched adapter and library configured. Exclude
+deliberate reference and fallback tests from this command.
+
+```sh
+for mode in auto require; do
+    QIM3D_BACKEND="$mode" QIM3D_TEST_NATIVE=1 python -B -m pytest -q \
+        --no-direct-scipy tests/filters/test_backend_contract.py \
+        tests/filters/test_filters.py tests/morphology \
+        tests/operations/test_operations.py tests/operations/test_warping.py \
+        tests/operations/test_slicing.py tests/segmentation/test_segmentation.py \
+        tests/generate tests/processing/test_structure_tensor.py \
+        tests/features tests/mesh tests/data_handling tests/test_smoke.py
+done
+```
+
 ## Issue 8 integration
 
 On 21 December 2026, tested qim3d `54d080c` plus the current changes with the release build
@@ -59,26 +102,8 @@ linear `map_coordinates` calls on the Int64 ramp from
 [test_slicing.py](../tests/operations/test_slicing.py). One was `label`
 on the shared Int64 array from
 [test_segmentation.py](../tests/segmentation/test_segmentation.py).
-The strict failures reproduce both exclusions. Preserve the fixtures and
-repeat this check with the same dtypes. These counts do not estimate the
-fraction of user workloads accelerated.
-
-Run both modes with qim3d installed and the matched library configured.
-The documented native subset omits these two files. A permanent CI
-check should record direct
-imports with the caller module, operation, dtype and layout, while allowing
-third-party packages and reference tests to import SciPy.
-
-```sh
-for mode in auto require; do
-    QIM3D_BACKEND="$mode" python -B -m pytest -q \
-        tests/filters/test_filters.py tests/morphology \
-        tests/operations/test_operations.py tests/operations/test_warping.py \
-        tests/operations/test_slicing.py tests/segmentation/test_segmentation.py \
-        tests/generate tests/processing/test_structure_tensor.py \
-        tests/features tests/mesh tests/data_handling tests/test_smoke.py
-done
-```
+The strict failures reproduced both exclusions at this earlier pin.
+Issue 8 subsequently resolved both with the original fixtures.
 
 The additional comparisons used `QIM3D_BACKEND=original` as the control
 and included YX and ZYX, a singleton axis,
@@ -91,7 +116,7 @@ boundary mapping and final saturation. Keep that mathematical oracle.
 
 ## Direct SciPy inventory
 
-Count imports in executable code. The `Pipeline` docstring imports
+Nine executable imports remain across three modules. The `Pipeline` docstring imports
 `binary_opening` as a user callback example. The morphology method string
 `"scipy.ndimage"` is a public argument. Neither adds a runtime import.
 Two wrappers resolve functions by name, so counting literal calls misses
@@ -100,12 +125,11 @@ part of the API.
 | Runtime owner | Imports | Reference functions and remaining uses |
 |---|---:|---|
 | [Filter functions and classes](../qim3d/filters/_common_filter_methods.py) | 2 | `_reference_filter` dispatches Gaussian, maximum, minimum and median. Sobel calls directional filters separately. Classes, pipelines, `remove_background` and `make_hollow` share these routes. |
-| [Native eligibility](../qim3d/filters/_chunkprocessing.py) | 1 | `_sobel_policy` imports SciPy and evaluates two steps once per 32-bit integer dtype in compatibility mode. A native result can still involve SciPy. |
 | [Grayscale morphology](../qim3d/morphology/_common_morphologies.py) | 1 | `_grey` selects erosion, dilation, opening, closing and both top hats. The public input remains 3D. |
 | [Spatial adapter](../qim3d/_spatial.py) | 6 | `generate_binary_structure` and `label`, `find_objects`, `distance_transform_edt`, `zoom`, `rotate` and `map_coordinates`. Native connectivity maps directly to neighbors. |
 
 [Packaging](../pyproject.toml) still requires `scipy>=1.15.0`.
-Five test files and two benchmark scripts import it independently.
+Tests and benchmarks import it independently.
 Keep a reference test environment for those comparisons.
 
 ### Whole-array Python coverage
@@ -122,11 +146,11 @@ aliases and helpers. They measure interface use, not independent algorithms.
 | Caller | Available now | Remaining conditions |
 |---|---|---|
 | `filters.Threshold` | Native strict comparison for supported rank 1–4 arrays, direct canonical bytes in NumPy bool output | Fractional integer-image thresholds and unsupported levels retain NumPy. Statistical threshold estimation is separate. Neither blocks SciPy removal. |
-| Gaussian | Typed smoothing, mixed integer to floating smoothing, sampled derivatives through six per selected axis with floating output | A positive order on an integer image defaults to integer output. Also review Boolean images, cross-precision floats, mode aliases, nonfinite values and all-zero mixed smoothing. |
-| Minimum, maximum, median | Scalar and Boolean ranks, integer to floating output, rectangular extrema with one mode per selected axis | Numeric footprints, unsupported dtype pairs, exceptional floats and unusual ranks/layouts still reach the reference. Reject invalid sparse mode tuples before writing. |
-| Sobel and non-flat morphology | Widened integer arithmetic in revision 2 require mode. Auto preserves earlier overflow conventions. | Choose a consistent rollout. Integer heights must be integral and in range. Boolean non-flat structures, fractional integer votes and mixed morphology outputs need a policy. |
+| Gaussian | Typed smoothing, mixed integer to floating smoothing, sampled derivatives through six per selected axis with floating output | A positive order on an integer image defaults to integer output. Also review Boolean images, cross-precision floats, nonfinite values and unsupported parameters. Auto handles eligible all-zero scales in NumPy. |
+| Minimum, maximum, median | Real numeric and Boolean footprints, integer to floating output, rectangular extrema with one mode per selected axis | Unsupported dtype pairs, exceptional floats and unusual ranks/layouts still reach the reference. Reject invalid sparse mode tuples before writing. |
+| Sobel and non-flat morphology | Widened integer arithmetic in both native modes with revision 2. | Integer heights must be integral and in range. Boolean non-flat structures, fractional integer votes and mixed morphology outputs need a policy. |
 | Segmentation | YX/ZYX labeling and EDT include Int64/UInt64 pixels. Boxes use Int32/Intp labels. Public connected components still requires 3D. | Unsupported views, empty cases and existing label capacity limits. Peak selection and watershed flooding remain in scikit-image. |
-| Generation, mesh, utilities, visualization and OME-Zarr | Six zoom sites and linear rotation of generated blobs. Prefiltered integer and floating splines of orders 2–5 on eligible calls. | Zero-length outputs, Boolean interpolation above order zero, unsupported ranks and views. The private 3D higher-order rotation fallback avoids a full coefficient volume. The current blob caller requests order one. |
+| Generation, mesh, utilities, visualization and OME-Zarr | Six zoom sites and linear rotation of generated blobs. Prefiltered integer and floating splines of orders 2–5 on eligible calls. Auto handles eligible zooms that round to an empty output. | Boolean interpolation above order zero, unsupported ranks and views. The private 3D higher-order rotation fallback avoids a full coefficient volume. The current blob caller requests order one. |
 | Slicing and warps | Borrowed Float64 coordinates, including Int64/UInt64 pixels at orders 0 and 1. Direct stretch and shear plans remain limited to earlier types. | Strided channels, nonfinite coordinates, 64-bit integer splines and unsupported layouts. |
 
 ## Upstream issues and priorities
@@ -192,26 +216,16 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
    fresh installed wheel on Linux, Windows and macOS with and without
    the native asset. A source checkout and an environment variable
    currently supply the private adapter and library.
-2. **Make numerical selection explicit.** For the UInt32 step
-   `[[0, 2**32-1]]`, original and auto returned 1 on this host. Widened
-   require returned 17,179,869,180, the exact 2D reflected magnitude.
-   Requiring Rust changes the numerical profile in this case. Use
-   independent expectations before promoting wide arithmetic. Remove
-   the SciPy directional probe when retiring the compatibility profile.
-   Document what a missing library does for these inputs.
-3. **Own validation before dispatch.** Resolve supported NumPy integer
-   axis arguments, grid mode aliases and numeric footprints in the
-   adapter where equivalent. For example, `axes=np.int64(0)` on Gaussian,
-   `mode="grid-wrap"` on minimum and a UInt8 all-ones footprint on maximum
-   all imported SciPy in auto. Validate the original exception and warning
-   behavior for invalid axes, origin, simultaneous size and footprint,
-   unsupported keywords, read-only outputs and overlapping views.
-4. **Handle trivial outputs locally.** Zoom by 0.01 on shape (4,6,8)
-   returns shape (0,0,0). Mixed Gaussian with all sigmas zero is an
-   identity in the requested dtype. Preserve shape, validation, dtype,
-   output identity and overlap semantics when handling these cases.
-   Do not allocate a normalized image just to reach a native kernel.
-5. **Decide the supported surface.** Valid reference calls still include
+2. **Complete validation for the supported surface.** Eligible filters
+   now normalize integer arguments, real masks and filter grid aliases.
+   qim3d handles the size/footprint warning and common errors for axes,
+   lengths, origins, radii, unknown keywords and invalid destinations.
+   Some invalid requests still reach the reference, including out-of-range
+   axes and unsupported boundary combinations. With a 3D array and
+   `axes=4`, SciPy 1.18.1 raises AxisError for maximum, IndexError for
+   median and ValueError for grey dilation. A tuple can change the error.
+   Check supported versions before replacing these fallback paths.
+3. **Decide the supported surface.** Valid reference calls still include
    rank-one filters, higher ranks, Boolean smoothing and interpolation,
    Float32 → Float64 Gaussian, integer narrowing, complex data on some
    operations, aliases and caller-owned overlapping arrays. Record which
@@ -219,19 +233,23 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
    from missing functionality. Avoid assuming that a 2D/3D scalar kernel
    understands batch, component or time axes.
 
-### Correctness findings in existing Python paths
+### Python behavior after this pass
 
-These probes reproduce independently of the new kernels. Fix and test
-them in qim3d before asking upstream for more numerical behavior.
-
-| Location | Reproducer and action |
-|---|---|
-| [Dask Sobel](../qim3d/filters/_common_filter_methods.py) | `filters.sobel(a, dask=True)` with a NumPy volume calls `da.from_array()` without `a` and raises TypeError. A Dask input reaches eager ndimage. Specify and test the intended return type. Preserve the other four Dask filters' existing `.compute()` behavior. |
-| [Random slicing](../qim3d/operations/_slicing_operations.py) | `get_random_slice(np.zeros((4,6,8,3), "u2"), 3, 4, seed=12)` mixes three spatial coordinates with a four-element shape before sampling. The public contract documents a 3D volume. Decide whether to reject extra axes explicitly or support channels. A slicer constructed with the spatial shape reaches three separate SciPy calls on interleaved RGB. |
-| [Curve and twist](../qim3d/operations/_volume_operations.py) | `curve_warp(a[:1])` and a Z-axis `center_twist(a[:1], rotation_angle=90)` divide by length minus one. The resulting nonfinite coordinates produce a warning, reference fallback and zero output on the tested UInt16 volume. Define the singleton phase or reject that axis before allocating coordinates. |
-| [Internal normalization](../qim3d/filters/_common_filter_methods.py) | The unexported `normalize` casts an entire array to Python `int` and raises TypeError on a volume. Establish intended range, constant-image behavior and dtype or retire this unused helper separately. |
-
-Here `a = np.arange(24, dtype="u2").reshape(2, 3, 4)`.
+* [Dask Sobel](../qim3d/filters/_common_filter_methods.py) handles NumPy and Dask
+  inputs. It combines overlapping directional filters before one eager
+  computation. Dask retains reference arithmetic. The class honors chunks.
+* [Random slicing](../qim3d/operations/_slicing_operations.py) accepts ZYX
+  and ZYXC. All channels use the same spatial plane. Interleaved channel
+  views still use the reference sampler pending issue 6.
+* [Curve and twist](../qim3d/operations/_volume_operations.py) use position
+  zero for a singleton axis, retaining explicit curve offsets.
+* In auto, eligible zero-scale Gaussian calls write directly to the
+  requested destination or return a typed copy. Eligible zooms rounding
+  to zero return an empty array. Neither requires probing the library.
+  Overlapping outputs stay on the reference path.
+* Separately, the unexported `normalize` casts an entire array to Python
+  `int` and raises TypeError on a volume. Define its intended output or
+  retire it independently. It has no direct SciPy dependency.
 
 ### Memory and execution review
 
@@ -252,8 +270,8 @@ Here `a = np.arange(24, dtype="u2").reshape(2, 3, 4)`.
   measuring sparse high IDs. Labels are mutable, so cached bounds can age.
 * `_compatible_values` can read a floating image three times. Sampling also
   scans coordinates. Keep the current reductions until a combined scan
-  wins on the relevant targets. `_safe_heights` checks source extrema in
-  the typed integer path. Account for these passes in public benchmarks.
+  wins on the relevant targets. `_safe_heights` checks source extrema on
+  older typed integer paths. Revision 2 widens directly. Account for these passes in public benchmarks.
 * Structure tensor is opt-in. The default noise path uses a seeded Float64
   volume and integer inputs first convert to Float32. Keep component order
   private and compare eigenvectors up to sign and degenerate subspaces.

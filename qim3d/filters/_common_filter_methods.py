@@ -3,6 +3,7 @@
 import abc
 import inspect
 import logging
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -121,7 +122,7 @@ class Sobel(FilterBase):
             The filtered image or volume.
 
         """
-        return sobel(input, self.dask)
+        return _sobel(input, self.dask, self.chunks)
 
 
 class Median(FilterBase):
@@ -484,12 +485,12 @@ def sobel(vol: np.ndarray, dask: bool = False):
     Computes the magnitude of the intensity gradient using the Sobel operator to detect edges.
 
     ChunkProcessing uses reflected boundaries and unnormalized smoothing
-    to preserve qim3d's gradient scale. For integer inputs the directions,
-    squares and sum keep their integer precision before NumPy's square-root
-    promotion in automatic mode. A compatible 32-bit directional store may
-    require saturation. With `QIM3D_BACKEND=require` and revision 2,
-    widened directions and sums avoid integer overflow. This can change
-    magnitudes while preserving the output dtype.
+    to preserve qim3d's gradient scale. On supported 8-, 16- and 32-bit
+    integer images the native backend widens directions and squared sums
+    before storing the magnitude in NumPy's square-root dtype. Large
+    gradients can therefore differ from the original implementation,
+    which can overflow. Dask uses the reference arithmetic with one
+    voxel of overlap and returns a computed NumPy array.
 
     This function approximates the gradient of the image intensity function. It applies the Sobel filter along each axis independently (Gx, Gy, Gz) and computes the Euclidean magnitude (sqrt(Gx^2 + Gy^2 + Gz^2)). High values in the output correspond to regions with sharp intensity changes, effectively highlighting boundaries and edges within the volume.
 
@@ -518,24 +519,40 @@ def sobel(vol: np.ndarray, dask: bool = False):
         ![sobel-filter-after](../../assets/screenshots/pipeline_middlestep.png)
 
     """
+    return _sobel(vol, dask, "auto")
+
+
+def _sobel(vol, dask, chunks):
     result = _chunkprocessing.sobel(vol, dask)
     if result is not NotImplemented:
         return result
 
-    from scipy import ndimage
-
     if dask:
         import dask.array as da
+        from dask_image import ndfilters as ndimage
 
         if not isinstance(vol, da.Array):
-            vol = da.from_array()
-    sob0 = ndimage.sobel(vol, 0)
-    sob1 = ndimage.sobel(vol, 1)
-    if vol.ndim == 3:
-        sob2 = ndimage.sobel(vol, 2)
-        return np.sqrt(sob0**2 + sob1**2 + sob2**2)
+            vol = da.from_array(vol, chunks=chunks)
     else:
-        return np.sqrt(sob0**2 + sob1**2)
+        from scipy import ndimage
+
+    squared = ndimage.sobel(vol, 0) ** 2 + ndimage.sobel(vol, 1) ** 2
+    if vol.ndim == 3:
+        squared = squared + ndimage.sobel(vol, 2) ** 2
+    magnitude = np.sqrt(squared)
+    return magnitude.compute() if dask else magnitude
+
+
+def _rank_size(size, footprint, dask):
+    if footprint is None:
+        if size is None:
+            raise RuntimeError("no footprint or filter size provided")
+    elif size is not None and not dask:
+        warnings.warn(
+            "ignoring size because footprint is set", UserWarning, stacklevel=3
+        )
+        return None
+    return size
 
 
 def median(
@@ -593,9 +610,7 @@ def median(
         ![median-filter-after](../../assets/screenshots/median_filter_processed.png)
 
     """
-    if size is None:
-        if footprint is None:
-            raise RuntimeError("no footprint or filter size provided")
+    size = _rank_size(size, footprint, dask)
 
     result = _chunkprocessing.neighborhood(
         "median", volume, size, footprint, dask, kwargs
@@ -658,9 +673,7 @@ def maximum(
         ![maximum-filter-after](../../assets/screenshots/maximum_filter_processed.png)
 
     """
-    if size is None:
-        if footprint is None:
-            raise RuntimeError("no footprint or filter size provided")
+    size = _rank_size(size, footprint, dask)
 
     result = _chunkprocessing.neighborhood(
         "maximum", volume, size, footprint, dask, kwargs
@@ -722,9 +735,7 @@ def minimum(
         ![minimum-filter-after](../../assets/screenshots/minimum_filter_processed.png)
 
     """
-    if size is None:
-        if footprint is None:
-            raise RuntimeError("no footprint or filter size provided")
+    size = _rank_size(size, footprint, dask)
 
     result = _chunkprocessing.neighborhood(
         "minimum", volume, size, footprint, dask, kwargs
