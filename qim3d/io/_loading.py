@@ -26,7 +26,7 @@ from dask import delayed
 from PIL import Image, UnidentifiedImageError
 from pygel3d import hmesh
 
-from qim3d.io import _tiff
+from qim3d.io import _storage, _tiff
 from qim3d.io._txrm import _get_ole_data_type, read_ole_metadata, read_txrm
 from qim3d.utils import Memory
 from qim3d.utils._misc import find_similar_paths, get_file_size, sizeof, stringify_path
@@ -145,7 +145,7 @@ class DataLoader:
                 f[key].ndim > 1
             ):  # Data is assumed to be a dataset if it is two dimensions or more
                 datasets.append(key)
-            if f[key].attrs.keys():
+            if self.return_metadata and f[key].attrs.keys():
                 metadata[key] = {
                     "value": f[key][()],
                     **dict(f[key].attrs),  # ruff: **{attr_key: val for attr_key, val in f[key].attrs.items()},
@@ -187,8 +187,9 @@ class DataLoader:
             raise ValueError(msg)
 
         if not self.virtual_stack:
-            vol = vol[()]  # Load dataset into memory
-            f.close()
+            with f:
+                result = _storage.read_hdf5(path, vol)
+                vol = vol[()] if result is NotImplemented else result
 
         if self.return_metadata:
             return vol, metadata
@@ -634,9 +635,10 @@ class DataLoader:
 
         """
 
-        vol = zarr.open(path) if self.virtual_stack else zarr.load(path)
-
-        return vol
+        if self.virtual_stack:
+            return zarr.open(path)
+        result = _storage.read_zarr(path)
+        return zarr.load(path) if result is NotImplemented else result
 
     def check_file_size(self, filename: str) -> None:
         """

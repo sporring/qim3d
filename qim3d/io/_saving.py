@@ -39,7 +39,7 @@ from pydicom.dataset import FileDataset, FileMetaDataset
 from pydicom.uid import UID
 from pygel3d import hmesh
 
-from qim3d.io import _tiff
+from qim3d.io import _storage, _tiff
 from qim3d.utils._misc import stringify_path
 
 _logger = logging.getLogger(__name__)
@@ -216,6 +216,8 @@ class DataSaver:
 
         """
 
+        if _storage.write_hdf5(path, data, self.compression) is not NotImplemented:
+            return
         with h5py.File(path, "w") as f:
             f.create_dataset(
                 "dataset", data=data, compression="gzip" if self.compression else None
@@ -297,7 +299,7 @@ class DataSaver:
             _logger.info("Saving Dask array to Zarr array on disk")
             da.to_zarr(data, path, overwrite=self.replace)
 
-        else:
+        elif _storage.write_zarr(path, data) is NotImplemented:
             zarr.api.synchronous.save(path, data, zarr_format=3)
 
     def save_PIL(self, path: str | os.PathLike, data: np.ndarray):

@@ -1,6 +1,6 @@
 # Experimental filter backend contract
 
-See [optional TIFF I/O](CHUNKPROCESSING_TIFF.md) for the separate geotiff-rust binding.
+See [optional TIFF I/O](CHUNKPROCESSING_TIFF.md) and [local HDF5 and Zarr](CHUNKPROCESSING_STORAGE.md) for the independent storage bindings.
 
 Target qim3d `d2d9cc0` plus this integration on `chunkProcessingBackend`
 and ChunkProcessing `0fffbca` with its matched revision 2 binding.
