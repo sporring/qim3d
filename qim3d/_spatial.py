@@ -47,27 +47,35 @@ def _binding(operation, src, *, valid=True, order=None):
     if not valid or not eligible:
         cp._unsupported(selection, operation)
         return None
-    adapter, lib = cp._binding(selection, operation)
-    if lib is None:
+    binding = cp._binding(selection, operation)
+    if binding is None:
         return None
     spline = order is not None and order > 1
-    revision2 = (order is None and src.ndim == 2) or (spline and src.dtype.kind in "iu")
-    if (
-        not hasattr(adapter, "label_into")
-        or (wide_pixels and not cp._has_integer64(adapter, src.dtype))
-        or (spline and not cp._has_extensions(adapter))
-        or (revision2 and not cp._has_round_two(adapter))
-    ):
-        cp._unsupported(selection, operation)
-        return None
-    if order is not None and not cp._dense(src):
-        # Validate ownership and reachable bytes before even a float reduction.
-        # Let the binding perform the same check at the actual borrow.
-        if not hasattr(adapter, "_sampling_storage"):
+    legacy = isinstance(binding, cp._LegacyBackend)
+    if legacy:
+        adapter = binding.adapter
+        revision2 = (order is None and src.ndim == 2) or (
+            spline and src.dtype.kind in "iu"
+        )
+        if (
+            not hasattr(adapter, "label_into")
+            or (wide_pixels and not cp._has_integer64(adapter, src.dtype))
+            or (spline and not cp._has_extensions(adapter))
+            or (revision2 and not cp._has_round_two(adapter))
+        ):
             cp._unsupported(selection, operation)
             return None
+    if order is not None:
+        # Validate ownership and reachable bytes before even a float reduction.
         try:
-            adapter._sampling_storage(src, src.dtype, src.shape)
+            if not legacy:
+                if binding.validate_sampling_source(src) is not src:
+                    raise RuntimeError("ChunkProcessing replaced the sampling source")
+            elif not cp._dense(src):
+                if not hasattr(adapter, "_sampling_storage"):
+                    cp._unsupported(selection, operation)
+                    return None
+                adapter._sampling_storage(src, src.dtype, src.shape)
         except ValueError:
             cp._unsupported(selection, operation)
             return None
@@ -81,7 +89,7 @@ def _binding(operation, src, *, valid=True, order=None):
         if not (src.min() >= -limit and src.max() <= limit):
             cp._unsupported(selection, operation)
             return None
-    return adapter, lib
+    return binding
 
 
 def _prefilter(order):
@@ -113,14 +121,13 @@ def label(src, connectivity=...):
             else ndimage.generate_binary_structure(rank, connectivity)
         )
         return ndimage.label(src, structure=structure)
-    adapter, lib = binding
     small = src.size < 2**31 - 2
     labels = np.empty(src.shape, np.int32 if small else np.intp)
     parents = np.empty(
-        adapter.label_workspace_len(src.shape, int(conn)),
+        binding.label_workspace_len(src.shape, int(conn)),
         np.uint32 if small else np.uintp,
     )
-    count = adapter.label_into(lib, src, int(conn), labels, parents)
+    count = binding.label_into(src, int(conn), labels, parents)
     _logger.debug("label executed by ChunkProcessing")
     return labels, count
 
@@ -133,13 +140,12 @@ def boxes(labels, index):
         from scipy.ndimage import find_objects
 
         return find_objects((labels == index).astype(int) if index else labels)
-    adapter, lib = binding
     # Public labels can change after construction, including gaps in the IDs.
     n = int(index) if index else max(0, int(labels.max()))
     starts = np.empty((n, labels.ndim), np.intp)
     stops = np.empty_like(starts)
     present = np.empty(n, bool)
-    adapter.boxes_into(lib, labels, n, starts, stops, present)
+    binding.boxes_into(labels, n, starts, stops, present)
     _logger.debug("boxes executed by ChunkProcessing")
     if index:
         if not present[-1]:
@@ -157,9 +163,8 @@ def distance_transform_edt(mask):
         from scipy.ndimage import distance_transform_edt
 
         return distance_transform_edt(mask)
-    adapter, lib = binding
     out = np.empty(mask.shape, np.float64)
-    return _result("distance_transform_edt", adapter.edt_into(lib, mask, out), out)
+    return _result("distance_transform_edt", binding.edt_into(mask, out), out)
 
 
 def _apply(operation, src, plan):
@@ -203,9 +208,7 @@ def zoom(input, zoom, order, mode="constant", grid_mode=False, prefilter=True):
         valid=valid and min(shape) > 0,
     )
     if binding is not None:
-        adapter, lib = binding
-        plan = adapter.zoom_plan(
-            lib,
+        plan = binding.zoom_plan(
             input.shape,
             shape,
             input.dtype,
@@ -233,10 +236,8 @@ def rotate(src, angle, axes, order):
         valid=type(order) is int and (order <= 1 or getattr(src, "ndim", None) == 2),
     )
     if binding is not None:
-        adapter, lib = binding
         try:
-            plan = adapter.rotate_plan(
-                lib,
+            plan = binding.rotate_plan(
                 src.shape,
                 src.dtype,
                 angle,
@@ -253,7 +254,7 @@ def rotate(src, angle, axes, order):
     return ndimage.rotate(src, angle, axes, order=order)
 
 
-def _coordinates_supported(adapter, src, coords, order, mode, owned):
+def _coordinates_supported(binding, src, coords, order, mode, owned):
     if not (
         cp._dense(coords)
         and coords.dtype == np.float64
@@ -265,7 +266,8 @@ def _coordinates_supported(adapter, src, coords, order, mode, owned):
     ):
         return False
     if (
-        cp._has_extensions(adapter)
+        not isinstance(binding, cp._LegacyBackend)
+        or cp._has_extensions(binding.adapter)
         or order != 1
         or mode != "nearest"
         or src.dtype.kind not in "iu"
@@ -297,12 +299,11 @@ def map_coordinates(src, coords, order, mode="constant", *, owned=False, out=Non
         "map_coordinates", src, order=order, valid=mode in ("constant", "nearest")
     )
     if binding is not None:
-        adapter, lib = binding
-        if _coordinates_supported(adapter, src, coords, order, mode, owned):
+        if _coordinates_supported(binding, src, coords, order, mode, owned):
             if out is None:
                 out = np.empty(coords.shape[1:], src.dtype)
-            result = adapter.sample_into(
-                lib, src, coords, order, mode, 0, out, **_prefilter(order)
+            result = binding.sample_into(
+                src, coords, order, mode, 0, out, **_prefilter(order)
             )
             return _result("map_coordinates", result, out)
         cp._unsupported(cp.backend(), "map_coordinates")
@@ -319,9 +320,8 @@ def stretch(src, shape, order):
         m == 1 or ((n - 1) / (m - 1)) * (m - 1) == n - 1
         for n, m in zip(src.shape, shape)
     ):
-        adapter, lib = binding
-        plan = adapter.zoom_plan(
-            lib, src.shape, shape, src.dtype, order, "nearest", **_prefilter(order)
+        plan = binding.zoom_plan(
+            src.shape, shape, src.dtype, order, "nearest", **_prefilter(order)
         )
         return _apply("stretch", src, plan)
     coords = np.empty((3, *shape), np.float64)
@@ -337,11 +337,12 @@ def shear(src, shifts, order):
     binding = _binding("shear3d", src, order=order)
     if binding is None:
         return NotImplemented
-    adapter, lib = binding
-    if cp._has_extensions(adapter):
+    if not isinstance(binding, cp._LegacyBackend) or cp._has_extensions(
+        binding.adapter
+    ):
         if any(abs(s) > 2**52 for row in shifts for s in row):
             return NotImplemented
-        plan = adapter.shear_plan(lib, src.shape, src.dtype, shifts, order, "nearest")
+        plan = binding.shear_plan(src.shape, src.dtype, shifts, order, "nearest")
         return _apply("shear3d", src, plan)
 
     # The integer bound keeps intermediate sums exactly representable even
@@ -356,8 +357,7 @@ def shear(src, shifts, order):
                 return NotImplemented
     shifts = np.asarray(shifts, np.float64)
     matrix = np.eye(3) + 2 * shifts / spans
-    plan = adapter.affine_plan(
-        lib,
+    plan = binding.affine_plan(
         src.shape,
         src.shape,
         src.dtype,

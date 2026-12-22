@@ -1,6 +1,5 @@
 """Whole-array integration for ChunkProcessing issues 4–6 and limits of issue 9."""
 
-import os
 from unittest.mock import patch
 
 import numpy as np
@@ -12,13 +11,8 @@ from qim3d.filters import _chunkprocessing as cp
 
 
 @pytest.fixture
-def native(monkeypatch, no_direct_scipy):
-    if os.getenv("QIM3D_TEST_NATIVE") != "1":
-        pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
-    monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
-    assert lib is not None
-    return adapter, lib
+def native(native_abi, no_direct_scipy):
+    return native_abi
 
 
 @pytest.mark.parametrize("dtype", ["i1", "u1", "i2", "u2", "i4", "u4"])
@@ -231,7 +225,7 @@ def test_float64_gaussian_dispatch(native, monkeypatch, selection):
 
 
 @pytest.mark.parametrize("dtype,kind", [("f4", "f32"), ("f8", "f64")])
-def test_gaussian_auto_policy(native, monkeypatch, dtype, kind):
+def test_gaussian_auto_policy(native, monkeypatch, dtype, kind, public_api):
     adapter, lib = native
     src = np.linspace(-1, 1, 5 * 67, dtype=dtype).reshape(5, 67)
     out = np.empty_like(src)
@@ -249,7 +243,12 @@ def test_gaussian_auto_policy(native, monkeypatch, dtype, kind):
         (1, dict(axes=(1, 0), mode=("mirror", "nearest"), cval=-0.0), 1),
         (1, dict(axes=(1, 0), mode=("mirror", "constant"), cval=2), 1),
     ]:
-        name = "gaussian_into" if "mode" in opts else "gaussian_zyx_into"
+        # Both public names forward to the same explicit-handle implementation.
+        name = (
+            "gaussian_into"
+            if "mode" in opts and not public_api
+            else "gaussian_zyx_into"
+        )
         with (
             patch.object(lib, scan, wraps=getattr(lib, scan)) as bounds,
             patch.object(adapter, name, wraps=getattr(adapter, name)) as call,

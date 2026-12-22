@@ -12,6 +12,14 @@ other packages, user-supplied pipeline callbacks and new public APIs are
 outside the removal decision. Keep whole-array calls and the current
 Dask scheduling model. No streaming interface is requested.
 
+## Public Python interface
+
+The [refreshed 0.1.0 wheel](CHUNKPROCESSING_WHEEL.md) supplies API
+revision 1. Numerical dispatch, FFT plans and sampling validation now use
+the public backend. The remaining packaging work is to test pinned builds
+across platforms and establish the first published version with this
+contract. The format-specific adapters remain separately configured.
+
 ## Whole-array integration
 
 Verified qim3d `11244d6` plus this change against ChunkProcessing
@@ -218,8 +226,8 @@ have no direct ndimage replacement role here.
 The original qim3d requests for integer splines (1), widened Sobel (3),
 per-axis extrema (5), additional floating destinations (7) and YX objects
 (8) are delivered for the agreed subsets. Request 2 has floating and matching integer
-destinations and request 9 has order six. Keep the existing generic
-Python calls with a leading `lib` in the private adapter. Leave scalar
+destinations and request 9 has order six. Use the public backend's
+generic bound methods without a leading library argument. Leave scalar
 specialization in ChunkProcessing. Preserve .NET’s canonical UInt8 masks,
 NumPy Boolean destinations and StackProcessing’s storage conventions.
 
@@ -257,8 +265,9 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
    fresh installed wheel on Linux, Windows and macOS with and without
    the native asset. The [local 0.1.0 trial](CHUNKPROCESSING_WHEEL.md)
    passed on macOS arm64 without a source checkout or path override.
-   Validate the remaining platform artifacts and replace private loader
-   and capability checks when a stable public interface is available.
+   Validate the remaining platform artifacts against API revision 1.
+   Keep the pre-revision compatibility path until older local installs
+   can be retired.
 2. **Complete validation for the supported surface.** Eligible filters
    now normalize integer arguments, real masks and filter grid aliases.
    qim3d handles the size/footprint warning and common errors for axes,
@@ -371,8 +380,8 @@ application pipelines and model training with their existing owners.
   assembled halos, Python loops over planes and nested worker pools.
 - Expose the required scratch dtype and byte bound before allocation.
   Reuse existing plan queries where possible. Keep the dense fast path.
-  Preserve `load_matched(path)` and identify each new capability in the
-  matched binding so qim3d can decline unsupported requests before execution.
+  Preserve `open_backend(path)` and document supported calls for each
+  Python API revision so qim3d can decline unsupported requests before execution.
 - Follow ChunkProcessing `spec/numerics.md`. Specify the mathematical
   operation, support, coordinate mapping, arithmetic order, storage precision,
   conversion points and exceptional inputs **before implementation**.
@@ -459,7 +468,7 @@ before extending the supported range.
    tolerances of 2e−5 for Float32 and 1e−10 for Float64. Justify adjustments
    beforehand. Use SciPy for comparison and record minimal reproducers,
    versions, independent expectations and explanations for discrepancies.
-3. Return the tested revision, API examples, capability checks, workspace
+3. Return the tested revision, API examples, eligibility rules, workspace
    formulas, known exclusions and release measurements. Include warm-ups,
    median, thread count, allocations and copied bytes for fresh and reused
    destinations. Include odd, singleton and 64×96×128 cases. qim3d will

@@ -1,10 +1,38 @@
 """Fixtures shared across the test suite"""
 
 import builtins
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+
+@pytest.fixture
+def native_selection(monkeypatch):
+    """Select the same numerical implementation as qim3d for ABI checks."""
+    if os.getenv("QIM3D_TEST_NATIVE") != "1":
+        pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
+    from qim3d.filters import _chunkprocessing as cp
+
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    adapter, selected = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
+    assert adapter is not None and selected is not None
+    return adapter, selected
+
+
+@pytest.fixture
+def public_api(native_selection):
+    return getattr(native_selection[0], "API_REVISION", None) == 1
+
+
+@pytest.fixture
+def native_abi(native_selection, public_api):
+    # Only instrumentation reaches through the public object to spy on ctypes.
+    adapter, selected = native_selection
+    if public_api:
+        return adapter._native, selected._lib
+    return adapter, selected
 
 
 def pytest_addoption(parser):

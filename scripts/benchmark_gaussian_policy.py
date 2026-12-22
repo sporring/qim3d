@@ -7,7 +7,7 @@ from time import perf_counter_ns
 import numpy as np
 
 from qim3d import filters
-from qim3d.filters import _chunkprocessing as cp
+from scripts._chunkprocessing_probe import selected_abi
 
 
 def measure(adapter, lib, src, label, *, exceptional=False):
@@ -72,7 +72,7 @@ def measure(adapter, lib, src, label, *, exceptional=False):
 
 
 def main():
-    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
+    adapter, lib = selected_abi()
     if not hasattr(adapter, "_needs_propagation"):
         raise RuntimeError(
             "A matched ChunkProcessing binding with automatic smoothing is required"

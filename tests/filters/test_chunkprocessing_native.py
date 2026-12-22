@@ -22,13 +22,8 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def native(monkeypatch):
-    from qim3d.filters import _chunkprocessing
-
-    monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
-    assert lib is not None
-    return adapter, lib
+def native(native_abi):
+    return native_abi
 
 
 @pytest.mark.parametrize("shape", [(0,), (6,), (2, 3), (3, 5, 7), (2, 1, 3, 4)])
@@ -160,7 +155,7 @@ def test_shared_fixtures(native):
         ({"mode": "constant", "cval": 0.0}, "zero"),
     ],
 )
-def test_median_boundary(native, options, boundary):
+def test_median_boundary(native, options, boundary, public_api):
     adapter, lib = native
     src = np.arange(1, 28, dtype=np.uint16).reshape(3, 3, 3)
     src.flags.writeable = False
@@ -168,7 +163,8 @@ def test_median_boundary(native, options, boundary):
     out = np.empty_like(src)
     with patch.object(adapter, "median_into", wraps=adapter.median_into) as call:
         assert filters.Median(3, output=out, **options)(src) is out
-        call.assert_called_once_with(lib, src, 1, out, mode=boundary)
+        defaults = dict(scratch=None, policy="total") if public_api else {}
+        call.assert_called_once_with(lib, src, 1, out, mode=boundary, **defaults)
     np.testing.assert_array_equal(out, expected, strict=True)
     assert (out[0, 0, 0] == 0) == (boundary == "zero")
 
@@ -900,7 +896,7 @@ def test_auto_mixed_spatial_gaussian(native, monkeypatch):
     )
 
 
-def test_matched_loader(native):
+def test_matched_loader(native, public_api):
     from qim3d.filters import _chunkprocessing as cp
 
     adapter, _ = native
@@ -909,7 +905,8 @@ def test_matched_loader(native):
         patch.object(adapter, "load", side_effect=AssertionError("permissive load")),
     ):
         assert cp._load("incomplete") == (None, None)
-        loader.assert_called_once_with("incomplete")
+        expected = os.path.abspath("incomplete") if public_api else "incomplete"
+        loader.assert_called_once_with(expected)
 
 
 @pytest.mark.parametrize("dtype,tol", [("f4", 2e-5), ("f8", 1e-10)])
@@ -979,6 +976,9 @@ def test_structured_morphology(native, dtype, monkeypatch):
 
 
 def test_extension_limits(native, monkeypatch):
+    from qim3d.filters import _chunkprocessing as cp
+
+    monkeypatch.setattr(cp, "_load", lambda path: native)
     # Reproduce the former matched adapter's advertised capabilities.
     monkeypatch.setattr(native[0], "ARRAY_FILTER_REVISION", 1, raising=False)
     from qim3d import morphology
@@ -1109,6 +1109,9 @@ def test_integer_gaussian_float_output(native, dtype, dst, tol):
 
 
 def test_revision_two_limits(native, monkeypatch):
+    from qim3d.filters import _chunkprocessing as cp
+
+    monkeypatch.setattr(cp, "_load", lambda path: native)
     # Reproduce revision 2 before the integer destination extension.
     monkeypatch.delattr(native[0], "gaussian_derivative_workspace_bytes", raising=False)
     src = np.arange(12, dtype="i2").reshape(3, 4)

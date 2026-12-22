@@ -1,6 +1,12 @@
 # Experimental filter backend contract
 
-See [installed numerical wheels](CHUNKPROCESSING_WHEEL.md) for the 0.1.0 trial and artifact checks.
+The current numerical integration uses [Python API revision 1](CHUNKPROCESSING_WHEEL.md).
+Call `backend = chunkprocessing.open_backend(path)`. For the earlier
+signatures below, read `operation(lib, src, ...)` as
+`backend.operation(src, ...)`, including plans and workspace queries.
+The old explicit handles remain relevant for pre-revision builds and ABI
+instrumentation. The public revision fixes the operation contracts without
+runtime capability discovery.
 See [optional TIFF I/O](CHUNKPROCESSING_TIFF.md) and [local HDF5 and Zarr](CHUNKPROCESSING_STORAGE.md) for the independent storage bindings.
 
 Target qim3d `d2d9cc0` plus this integration on `chunkProcessingBackend`
@@ -18,7 +24,7 @@ use a newer matched pair at `14dcd12`. The same selector controls
 `qim3d.processing.estimate_translation`. Its reference implementation uses
 NumPy. Older matched pairs still work for their existing operations.
 The [batched solver checks](CHUNKPROCESSING_RESULTS.md#batched-symmetric-eigensystems)
-use `a6a1ef9`. The [latest checks](CHUNKPROCESSING_REMAINING.md#whole-array-integration)
+use `a6a1ef9`. The [Gaussian policy checks](CHUNKPROCESSING_REMAINING.md#whole-array-integration)
 use `cf0ed66`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
 
 ## Whole-array buffer extensions
@@ -47,8 +53,8 @@ These additions apply in auto and require. Original remains the control.
   to NaN and preserve a constant, including −0 and finite extrema.
   Check classes and signs exactly and use the finite tolerances below.
   Derivatives, Sobel, non-flat heights and sampling retain separate checks.
-* Only sampling accepts additional layouts. Use the matched adapter's
-  `_sampling_storage(src, dtype, shape)` to check positive-stride NumPy
+* Only sampling accepts additional layouts. Use
+  `backend.validate_sampling_source(src)` to check positive-stride NumPy
   channels, stepped crops, transposes and Fortran arrays before reading
   values. Pass the original array to `sample_into` or the sampling plan's
   `apply_into`. Preserve existing rank, order, dtype and boundary limits.
@@ -132,8 +138,9 @@ Discover a matching numerical wheel lazily. Let the package resolve its
 bundled library unless `CHUNKPROCESSING_LIB` is set. That explicit path
 takes precedence even when invalid. For overrides prefer the development
 adapter if supplied on the Python path, otherwise use the installed
-adapter's `load_matched(path)`. Treat an incomplete library as unavailable
-before allocating a result. An older
+adapter's `open_backend(path)`. Treat an unknown public revision or a
+`BackendUnavailableError` during selection as unavailable before allocating
+a result. An older
 matched pair can still execute its supported subset. Treat a plan
 constructor's ValueError as an unsupported argument before handing over
 image storage. Propagate allocation and execution exceptions,
@@ -192,7 +199,7 @@ failed requests before accepting timings relative to original qim3d.
 
 ## Matched extensions at 68b8f10
 
-Use `_native.load_matched(path)` when present. Its result checks the
+For pre-revision builds use `_native.load_matched(path)` when present. Its result checks the
 binding's complete export set. Never retry a rejected pair with the
 permissive loader. Preserve the earlier symbol checks and dispatch subsets
 for older adapters. Public entry points, argument defaults and ownership
@@ -366,8 +373,8 @@ Rust receives active lengths and keeps no pointers. No internal worker pool.
 
 The general paths below support signed and unsigned 8, 16 and 32 bits.
 See the [64-bit subset](#exact-int64-and-uint64-pixels) for exact integer selection.
-ChunkProcessing selects each compiled specialization. Use the private
-explicit-handle equivalents of its generic Python functions below.
+ChunkProcessing selects each compiled specialization. Call the bound
+equivalents of its generic Python functions below.
 The source stays borrowed. Allocate only the final destination and the
 specified scratch. Check unsupported options before allocation.
 

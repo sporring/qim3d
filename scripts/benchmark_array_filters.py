@@ -17,6 +17,7 @@ from scipy import ndimage
 
 from qim3d import filters, morphology
 from qim3d.filters import _chunkprocessing
+from scripts._chunkprocessing_probe import selected_abi
 from scripts.benchmark_maximum_calls import sample
 
 
@@ -34,7 +35,7 @@ def main():
         morphology: runpy.run_path(args.original_morphology),
     }
     os.environ["QIM3D_BACKEND"] = "require"
-    adapter, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
+    adapter, lib = selected_abi()
     if lib is None:
         raise RuntimeError("Matching ChunkProcessing adapter and library required")
 

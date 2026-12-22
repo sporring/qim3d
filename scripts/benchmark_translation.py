@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from qim3d.filters import _chunkprocessing as cp
 from qim3d.processing import estimate_translation
+from scripts._chunkprocessing_probe import selected_abi
 
 SHAPES = [(7, 65, 97), (32, 64, 64), (64, 96, 128), (128, 128, 128), (128, 256, 256)]
 
@@ -59,7 +59,7 @@ def compare(lib, shape):
 
 
 if __name__ == "__main__":
-    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
+    adapter, lib = selected_abi()
     if lib is None or not hasattr(adapter, "fft_plan"):
         raise RuntimeError("Set up the matching FFT adapter and shared library first")
     for shape in SHAPES:

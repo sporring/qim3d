@@ -1,8 +1,11 @@
 # Installed numerical package trial
 
-Target qim3d `5bb1a48` plus this change on `chunkProcessingBackend`.
-ChunkProcessing 0.1.0 at `a26188c89cc9dbf25fc045f110299c30c0837e0b`
-is an unpublished candidate. This trial covers numerical operations and FFT.
+Tested qim3d `b41e739` plus this change on `chunkProcessingBackend`.
+Two unpublished candidates share the version 0.1.0 and the same wheel
+filename. Only the refreshed `0.1.0-api1` feed exposes Python API revision 1.
+Its manifest says `local-working-tree`. The adjacent checkout was at
+`646c192` with uncommitted changes. Identify this build by the SHA-256
+below. The earlier trial at `a26188c` is recorded separately.
 Storage still uses its own separately configured adapters.
 The [fixture snapshot](../tests/fixtures/chunkprocessing/README.md) records
 provenance and comparison commands for the four shared test files.
@@ -13,15 +16,21 @@ provenance and comparison commands for the four shared test files.
   `original` must bypass discovery. `auto` can fall back before execution.
   `require` reports unavailable builds with RuntimeError and unsupported
   operations with NotImplementedError. Propagate failures after dispatch.
-- With no override, lazily import the installed `chunkprocessing` package.
-  Let its loader resolve and validate the bundled library. Use the paired
-  `chunkprocessing._native` for operations requiring explicit handles.
-  Never scan for binaries or add a source directory to the import path.
-- An explicit `CHUNKPROCESSING_LIB` selects that development library only.
-  Retain `bindings.python._native` from an explicitly configured source
-  checkout, including its legacy checks. The wheel's matched adapter can
-  also validate an override without a checkout. An invalid override must
-  never select the bundled library. Cache discovery by override value.
+- For `API_REVISION == 1`, call `chunkprocessing.open_backend(path)`
+  lazily with the current `CHUNKPROCESSING_LIB` or `None`. Use the returned
+  object's public methods and plans throughout each operation. The package
+  owns library resolution, validation and successful selection caching.
+  Never reuse a previous override after it changes or retry an invalid
+  override with the bundle. Catch `BackendUnavailableError` only at open.
+  Verify recovery after failed selection and propagate all execution errors.
+- Use the static revision 1 operation contracts. Reject unknown revisions
+  before touching outputs. Retain the explicit-handle compatibility path
+  for the unversioned API in early 0.1 wheels and source builds. Prefer
+  an explicitly configured source adapter for development overrides.
+- Call `backend.validate_sampling_source(src)` before reading sampling
+  inputs, including before floating bounds checks. Require identity on
+  success. Reject unsafe storage before execution without repacking.
+  Keep ABI inspection for pointer and call-count checks in test tooling.
 - Keep existing dtype, layout, allocation, workspace and numerical
   decisions in the adapter. Require actual native calls with the original
   pointers, unchanged input, destination identity and no additional
@@ -46,9 +55,9 @@ trial=$(mktemp -d)
 export UV_PROJECT_ENVIRONMENT="$trial/venv"
 uv sync --frozen --no-default-groups --group test --python 3.12
 . "$trial/venv/bin/activate"
-feed=../ChunkProcessing/build/packages/0.1.0
+feed=../ChunkProcessing/build/packages/0.1.0-api1
 wheel="$feed/chunkprocessing-0.1.0-py3-none-macosx_11_0_arm64.whl"
-expected=b9565bed002a6d8bbe17b32f6b02408c7c52e0dd47f2886128ef75a2d04f6298
+expected=a2c2d2a36caf6ae6aaeab6dbf4a6721b90b234a740f62c40dd3b3c369252a248
 ```
 
 The wheel can be copied anywhere. Set `wheel` to that file instead if no
@@ -65,14 +74,16 @@ wheel checksum first. Use an authenticated GitHub CLI with read access.
 [Run metadata](https://cli.github.com/manual/gh_run_view) includes the
 head revision, status and conclusion. [Download by run ID and artifact
 name](https://cli.github.com/manual/gh_run_download) into a fresh directory.
-Set `RUN_ID`, `WORKFLOW` (workflow name), `ARTIFACT`, `WHEEL_NAME` and
+Set `REVISION` (reviewed full commit containing API revision 1),
+`RUN_ID`, `WORKFLOW` (workflow name), `ARTIFACT`, `WHEEL_NAME` and
 `WHEEL_SHA256` for the reviewed build. Reject a different SHA even if the
-filename matches. If the packaging workflow lands later, explicitly review
-and replace the full revision pin for that new candidate.
+filename matches. The earlier pin
+`a26188c89cc9dbf25fc045f110299c30c0837e0b` predates the new interface.
 
 ```sh
 repo=sporring/ChunkProcessing
-revision=a26188c89cc9dbf25fc045f110299c30c0837e0b
+revision=${REVISION:?Supply the reviewed 40-character commit SHA}
+test "${#revision}" = 40 || exit 1
 : "${RUN_ID:?}" "${WORKFLOW:?}" "${ARTIFACT:?}" "${WHEEL_NAME:?}" "${WHEEL_SHA256:?}"
 observed=$(gh run view "$RUN_ID" -R "$repo" \
     --json headSha,status,conclusion,workflowName \
@@ -115,7 +126,9 @@ from pathlib import Path
 import sys, zipfile
 import chunkprocessing as cp
 dist = distribution("chunkprocessing")
-assert cp.__version__ == dist.version == "0.1.0"
+assert cp.__version__ == dist.version
+assert cp.API_REVISION == 1
+assert cp.open_backend() is cp.open_backend()
 assert Path(cp.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 with zipfile.ZipFile(sys.argv[1]) as archive:
     for name in archive.namelist():
@@ -141,7 +154,69 @@ the separately installed candidate. For Windows use the environment's
 Repeat on each published platform and supported interpreter. No compiler
 is required for these checks.
 
-## Local verification
+## API revision 1 verification
+
+Installed the checksum-verified wheel offline into an isolated Python
+3.12.16 environment with NumPy 2.5.5 on Apple M1, macOS arm64. Verified
+the installed package files against the archive. Tests ran from a separate
+qim3d snapshot without a bridge, checkout path, numerical override or Rust
+compiler. Only the explicit source test used a copied pair of Python source
+modules on `PYTHONPATH` with the matching library selected by path.
+
+| Selection | Result |
+|---|---:|
+| Required native, original selection | 253 passed |
+| Required native with the 13 wheel tests | 266 passed |
+| Automatic dispatch | 388 passed |
+| Wheel, buffer and translation tests | 58 passed |
+| Four installed wheels, storage and translation with explicit format paths | 89 passed |
+| Early wheel, required suite plus buffers, translation and wheel tests | 306 passed, 5 revision-specific skips |
+| Source, same selection without an installed wheel | 298 passed, 13 wheel skips |
+| No wheel or override, automatic selection | 130 passed, 258 opt-in skips |
+
+Selections overlap. Tests cover a cached default, a relocated library,
+relative path changes, invalid overrides, incompatible exports and recovery
+after an unavailable selection. Execution exceptions propagate even when
+their type is `BackendUnavailableError`. Sampling preflight preserves dense
+and strided sources by identity. Pointer, allocation and single-call checks
+remain in the native suites. Instrumentation uses the selected backend's
+actual handle, independent of the module's cached default.
+
+### Speed relative to original qim3d
+
+One worker, 64 × 96 × 128 read-only UInt16 input, allocating outputs,
+control at `6bebbc4`, two warm-up rounds then ten alternating rounds.
+The threshold benchmark averages 50 calls per round. Each route's full
+output matched its control exactly on this input.
+
+| Operation | Original ms | Public backend warm-ups ms | Public backend median ms | Speedup |
+|---|---:|---:|---:|---:|
+| Threshold | 0.02625 | 0.0371, 0.0352 | 0.03352 | 0.78× |
+| Maximum 3³ | 19.062 | 0.500, 0.444 | 0.473 | 40.27× |
+| Minimum 3³ | 18.806 | 0.505, 0.443 | 0.449 | 41.87× |
+| Median 3³ | 269.834 | 18.068, 18.011 | 17.819 | 15.14× |
+| Gaussian σ = 1 | 10.676 | 3.878, 3.855 | 3.862 | 2.76× |
+
+A separate maximum run with reused output measured one native call,
+zero error, 0.481 ms median and 1,430 peak traced bytes for a 1,572,864-byte
+output. Initial selection took 13.62 ms. The six-shape maximum no-op
+control measured 9.19 µs through qim3d, 3.36 µs through the private
+explicit-handle adapter and 0.61 µs through ctypes alone. These are medians
+of the six warmed medians. They include validation at each layer.
+The earlier no-op measurement was taken on a separate run. Host load
+prevents attributing the difference to the new API alone.
+
+Float32 translation at the same shape took 13.264 ms with NumPy and
+11.223 ms with the wheel (1.18×). Traced peaks were 21.33 and 6.17 MiB.
+Python tracing excludes some native allocations. Use the reproduction
+commands below for both trials.
+
+## Earlier verification at `a26188c`
+
+The original 0.1.0 wheel had SHA-256
+`b9565bed002a6d8bbe17b32f6b02408c7c52e0dd47f2886128ef75a2d04f6298`.
+This section records the pre-revision measurements at qim3d `5bb1a48`
+plus the initial wheel integration.
 
 The installed tests used an isolated copy of the existing qim3d dependency
 environment and a clean copy of the current qim3d files outside both
@@ -171,7 +246,7 @@ in automatic mode. A valid relocated override received the native call.
 Removing it restored the bundled library. The two deliberately wrong binaries used a local C
 compiler. The checked-in wheel tests simulate those exports without one.
 
-## Timing and memory
+### Earlier timing and memory
 
 On the same M1 host, the existing paired benchmark compares the installed
 candidate with the unmodified qim3d filters at `6bebbc4`. Input is a
@@ -243,18 +318,16 @@ consider this entry under the existing `[project.optional-dependencies]`.
 chunkprocessing = ["chunkprocessing>=0.1.0,<0.2"]
 ```
 
-Before enabling that range verify the private surface on each supported
-patch or pin the exact tested patch until the public API is available.
-Use a 0.1 minor bound because this trial depends on the matched loader,
-explicit-handle operations, plan capabilities and sampling validation.
-Public whole-array calls are useful as independent smoke tests. They do
-not let qim3d select and preflight a particular handle, preserve the
-source path's defaults or instrument that same handle throughout the call.
-See the [public API requests](CHUNKPROCESSING_REQUIREMENTS.md#public-python-requests-after-the-wheel-trial).
+Set the lower bound to the first published version verified to provide
+Python API revision 1. The example assumes 0.1.0 meets that condition.
+Keep a conservative minor bound until the compatibility policy is known.
+Test the [public API contract](CHUNKPROCESSING_REQUIREMENTS.md#public-python-requests-after-the-wheel-trial)
+on every supported platform. No runtime operation query is required.
 
 Test CPython 3.12–3.14 on the supported Linux, Windows and macOS targets.
 Keep the optional numerical dependency independent of storage packages
 and the existing SciPy fallback. To bypass it set `QIM3D_BACKEND=original`.
 To test an uninstalled environment remove the package in the isolated
 environment, unset all overrides and start a fresh interpreter. Restart
-after replacing a library in place or changing a direct package override.
+after replacing a library in place. Changing the numerical override to a
+different path takes effect on the next selection.

@@ -57,14 +57,16 @@ def _native_correlation(reference, moving, selection):
         cp._dense(a) and a.dtype == np.float32 for a in (reference, moving)
     ):
         return cp._unsupported(selection, "estimate_translation")
-    adapter, lib = cp._binding(selection, "estimate_translation")
-    if lib is None:
+    binding = cp._binding(selection, "estimate_translation")
+    if binding is None:
         return NotImplemented
-    if not hasattr(adapter, "fft_plan"):
+    if isinstance(binding, cp._LegacyBackend) and not hasattr(
+        binding.adapter, "fft_plan"
+    ):
         return cp._unsupported(selection, "estimate_translation")
 
     d, h, w = reference.shape
-    with adapter.fft_plan(lib, reference.shape, real=True) as plan:
+    with binding.fft_plan(reference.shape, real=True) as plan:
         length = max(plan.workspace_len(), plan.workspace_len(True, consume=True))
         work = np.empty(length, np.float32)
         left = np.empty((d, h, w // 2 + 1), np.complex64)

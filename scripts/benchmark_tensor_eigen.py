@@ -13,8 +13,8 @@ from unittest.mock import patch
 import numpy as np
 import structure_tensor as st
 
-from qim3d.filters import _chunkprocessing as cp
 from qim3d.processing import structure_tensor
+from scripts._chunkprocessing_probe import selected_abi
 from scripts.benchmark_maximum_calls import sample
 
 
@@ -127,7 +127,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     baseline = runpy.run_path(args.original_tensor)["structure_tensor"]
     os.environ["QIM3D_BACKEND"] = "require"
-    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
+    adapter, lib = selected_abi()
     if lib is None or not hasattr(adapter, "symmetric_eigensystem3_into"):
         raise RuntimeError("The matched batched eigensolver release is required")
     a = np.random.default_rng(42).standard_normal(args.shape, dtype="f4")

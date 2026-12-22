@@ -4,7 +4,7 @@ import inspect
 import logging
 import math
 import os
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -57,9 +57,46 @@ def _has_integer64(adapter, dtype):
     return dtype in getattr(adapter, "_SELECT_TYPES", ())
 
 
+@lru_cache(maxsize=2)
+def _package(development):
+    if development:
+        try:
+            from bindings.python import chunkprocessing
+        except ImportError:
+            # Early source adapters only provided bindings.python._native.
+            try:
+                from bindings.python import _native
+            except ImportError:
+                pass
+            else:
+                return _native, True
+        else:
+            return chunkprocessing, True
+    try:
+        import chunkprocessing
+    except ImportError:
+        return None, False
+    return chunkprocessing, False
+
+
+def _load(path):
+    package, source = _package(path is not None)
+    if package is None:
+        return None, None
+    if not hasattr(package, "API_REVISION"):
+        return _legacy_load(path, source)
+    if package.API_REVISION != 1:
+        return None, None
+    # ChunkProcessing caches successful selections by absolute path. Never
+    # cache a failed open or catch availability errors during execution.
+    try:
+        return package, package.open_backend(path)
+    except package.BackendUnavailableError:
+        return None, None
+
+
 def _installed(path):
-    # The 0.1 package exposes whole-array functions but no public matched
-    # handle. Keep the loader and explicit-handle adapter from the same wheel.
+    # Pre-revision 0.1 wheels have only a private explicit-handle API.
     try:
         import chunkprocessing as package
         import chunkprocessing._native as _native
@@ -86,17 +123,15 @@ def _installed(path):
 
 
 @lru_cache(maxsize=1)
-def _load(path):
-    if path is None:
-        return _installed(None)
+def _legacy_load(path, source):
+    if not source:
+        return _installed(path)
     if not path:
         return None, None
     # An explicit development override may be paired with a source checkout.
     # Never fall through to the bundled binary when an override fails.
-    try:
-        from bindings.python import _native
-    except ImportError:
-        return _installed(path)
+    from bindings.python import _native
+
     if _has_extensions(_native):
         lib = _native.load_matched(path)
         return (_native, lib) if lib is not None else (None, None)
@@ -223,13 +258,30 @@ def _unsupported(selection, operation):
     return NotImplemented
 
 
+class _LegacyBackend:
+    """Bind the leading library argument used by pre-revision adapters."""
+
+    def __init__(self, adapter, lib):
+        self.adapter = adapter
+        self.lib = lib
+
+    def __getattr__(self, name):
+        method = getattr(self.adapter, name)
+        if name == "label_workspace_len":
+            return method
+        return partial(method, self.lib)
+
+
 def _binding(selection, operation):
-    adapter, lib = _load(os.getenv("CHUNKPROCESSING_LIB"))
-    if lib is None:
+    adapter, selected = _load(os.getenv("CHUNKPROCESSING_LIB"))
+    if selected is None:
         if selection == "require":
             raise RuntimeError("ChunkProcessing binding or library unavailable")
         _logger.debug("%s fallback: ChunkProcessing unavailable", operation)
-    return adapter, lib
+        return None
+    if getattr(adapter, "API_REVISION", None) == 1:
+        return selected
+    return _LegacyBackend(adapter, selected)
 
 
 def _large_box(plan):
@@ -267,24 +319,29 @@ def _dispatch(
     revision2=False,
     **kwargs,
 ):
-    adapter, lib = _binding(selection, operation)
-    if lib is None:
+    binding = _binding(selection, operation)
+    if binding is None:
         return NotImplemented
-    if _integer64(src.dtype) and not _has_integer64(adapter, src.dtype):
-        return _unsupported(selection, operation)
-    if revision2 and not _has_round_two(adapter):
-        return _unsupported(selection, operation)
-    spatial = hasattr(adapter, "label_into")
-    if (
-        operation == "gaussian_derivative" or (plan and "structure" in plan)
-    ) and not _has_extensions(adapter):
-        return _unsupported(selection, operation)
-    if not spatial and ("axes" in kwargs or (plan and "axes" in plan)):
-        return _unsupported(selection, operation)
+    legacy = isinstance(binding, _LegacyBackend)
+    if legacy:
+        adapter = binding.adapter
+        if _integer64(src.dtype) and not _has_integer64(adapter, src.dtype):
+            return _unsupported(selection, operation)
+        if revision2 and not _has_round_two(adapter):
+            return _unsupported(selection, operation)
+        if (
+            operation == "gaussian_derivative" or (plan and "structure" in plan)
+        ) and not _has_extensions(adapter):
+            return _unsupported(selection, operation)
+        if not hasattr(adapter, "label_into") and (
+            "axes" in kwargs or (plan and "axes" in plan)
+        ):
+            return _unsupported(selection, operation)
     if plan is not None:
         if (
             selection == "auto"
             and operation != "median"
+            and legacy
             and not _has_analysis_api(adapter)
             and _large_box(plan)
         ):
@@ -298,23 +355,24 @@ def _dispatch(
         name = "sobel_magnitude_into"
     else:
         name = operation + "_into"
-    call = getattr(adapter, name, None)
+    call = getattr(binding, name, None) if legacy else getattr(binding, name)
     if call is None:
         return _unsupported(selection, operation)
     if (
         operation == "gaussian_derivative"
         and dtype.kind in "iu"
+        and legacy
         and not _has_buffer_api(adapter)
     ):
         return _unsupported(selection, operation)
 
     if src.dtype.kind == "f" and operation != "threshold":
         options = plan if plan is not None else kwargs
-        buffers = _has_buffer_api(adapter)
+        buffers = not legacy or _has_buffer_api(adapter)
         flat = plan is not None and "structure" not in plan
         cval = options.get("cval")
         smoothing = operation == "gaussian" and not any(kwargs.get("order", ()))
-        if smoothing and hasattr(adapter, "_needs_propagation"):
+        if smoothing and (not legacy or hasattr(adapter, "_needs_propagation")):
             # The binding added auto without changing the ABI or signature.
             # Let it choose once, including any necessary bounds scan.
             kwargs["policy"] = "auto"
@@ -337,13 +395,13 @@ def _dispatch(
 
     if plan is not None:
         if "structure" in plan:
-            if src.dtype.kind in "iu" and _has_round_two(adapter):
+            if src.dtype.kind in "iu" and (not legacy or _has_round_two(adapter)):
                 plan["arithmetic"] = "wide"
             elif src.dtype == np.uint32 or not _safe_heights(src, operation, plan):
                 return _unsupported(selection, operation)
         params = (src.dtype,) if operation == "median" else (operation, src.dtype)
         try:
-            prepared = call(lib, *params, **plan)
+            prepared = call(*params, **plan)
             if "axes" in plan:
                 prepared.workspace(src.shape)  # Resolve rank-dependent validation.
         except ValueError:
@@ -354,13 +412,17 @@ def _dispatch(
     if dtype is None:
         dtype = np.bool_ if operation == "threshold" else src.dtype
     elif (
-        dtype != src.dtype
-        and not spatial
-        and (selection != "require" or not _mixed_gaussian(call, lib))
+        legacy
+        and dtype != src.dtype
+        and not hasattr(adapter, "label_into")
+        and (
+            selection != "require"
+            or not _mixed_gaussian(getattr(adapter, name), binding.lib)
+        )
     ):
         return _unsupported(selection, operation)
     if operation == "sobel" and src.dtype.kind in "iu":
-        if not _has_round_two(adapter):
+        if legacy and not _has_round_two(adapter):
             return _unsupported(selection, operation)
         dtype = np.sqrt.resolve_dtypes((src.dtype, None))[1]
         kwargs["directional"] = "wide"
@@ -380,7 +442,7 @@ def _dispatch(
     if plan is not None:
         result = prepared.apply_into(src, dst)
     else:
-        result = call(lib, src, *args, dst, **kwargs)
+        result = call(src, *args, dst, **kwargs)
     if result is not dst:
         raise RuntimeError("ChunkProcessing returned an unexpected destination")
     _logger.debug("%s executed by ChunkProcessing", operation)
@@ -729,7 +791,7 @@ def tophat(volume, radius, background, dask):
         return _unsupported(selection, "tophat")
 
     # Avoid constructing the ball when the original implementation will run.
-    if selection == "auto" and _binding(selection, "tophat")[1] is None:
+    if selection == "auto" and _binding(selection, "tophat") is None:
         return NotImplemented
 
     # The integer ball is symmetric, so complementing an opening gives
@@ -929,19 +991,20 @@ def _analysis_binding(a, sigma, method, operation):
         and (method != "gaussian" or sigma > 1e-15)
     ):
         return _unsupported(selection, operation)
-    adapter, lib = _binding(selection, operation)
-    if lib is None:
+    binding = _binding(selection, operation)
+    if binding is None:
         return NotImplemented
-    if not _has_analysis_api(adapter) or not _compatible_values(a, operation):
+    if (
+        isinstance(binding, _LegacyBackend) and not _has_analysis_api(binding.adapter)
+    ) or not _compatible_values(a, operation):
         return _unsupported(selection, operation)
-    return adapter, lib
+    return binding
 
 
 def _derivatives(a, sigma, out, *, method, operation):
     binding = _analysis_binding(a, sigma, method, operation)
     if binding is NotImplemented:
         return NotImplemented
-    adapter, lib = binding
     components = 3 if operation == "gradient" else 6
     if not (
         _dense(out)
@@ -952,11 +1015,9 @@ def _derivatives(a, sigma, out, *, method, operation):
     ):
         return _unsupported(backend(), operation)
     if operation == "gradient":
-        result = adapter.gradient_into(
-            lib, a, sigma, out, method=method, mode="nearest"
-        )
+        result = binding.gradient_into(a, sigma, out, method=method, mode="nearest")
     else:
-        result = adapter.hessian_into(lib, a, sigma, out, mode="nearest")
+        result = binding.hessian_into(a, sigma, out, mode="nearest")
     if result is not out:
         raise RuntimeError("ChunkProcessing returned an unexpected destination")
     return out
@@ -977,10 +1038,9 @@ def tensor(a, sigma, rho, *, full, method):
     binding = _analysis_binding(a, sigma, method, "structure_tensor")
     if binding is NotImplemented:
         return NotImplemented
-    adapter, lib = binding
     if not (type(rho) in (int, float) and 0 <= rho < 2**60 and type(full) is bool):
         return _unsupported(backend(), "structure_tensor")
-    plan = adapter.tensor_plan(lib, a.dtype, sigma, rho, full=full, method=method)
+    plan = binding.tensor_plan(a.dtype, sigma, rho, full=full, method=method)
     values = np.empty((3, *a.shape), dtype=a.dtype)
     vectors = np.empty((3, *values.shape) if full else values.shape, dtype=a.dtype)
     val, vec = plan.apply_into(a, values, vectors)

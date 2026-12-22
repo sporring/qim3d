@@ -1,6 +1,6 @@
 # Python bindings and kernels requested from ChunkProcessing
 
-**For the ChunkProcessing development thread · 21 December 2026**
+**For the ChunkProcessing development thread · 22 December 2026**
 
 Use the [active Section 1 handover](CHUNKPROCESSING_REMAINING.md) for
 the current status. The initial inventory tested
@@ -14,9 +14,8 @@ integrated. [Issue #9](https://github.com/sporring/ChunkProcessing/issues/9)
 covers the remaining views. The [optimized Gaussian propagation path](CHUNKPROCESSING_RESULTS.md#gaussian-propagation)
 is verified at `15437cc`. With `cf0ed66`, qim3d delegates matching
 Float32/64 smoothing to `gaussian_into(..., policy="auto")`. Derivatives
-remain separate. A future explicit binding capability flag would let
-older installations be identified without checking for the private
-`_needs_propagation` helper.
+remain separate. Public API revision 1 includes this policy. Only older
+adapters need a private feature check.
 
 Issue #8 is integrated at ChunkProcessing `1b2cb73`. See the
 [64-bit pixel contract](CHUNKPROCESSING.md#exact-int64-and-uint64-pixels)
@@ -161,29 +160,28 @@ archives and the upstream release review. Leave qim3d's MIT license intact.
 
 ### Public Python requests after the wheel trial
 
-1. **Matched backend selection.** Provide `chunkprocessing.open_backend(path=None)`
-   returning a cached object exposing the public whole-array calls and plans.
-   Without a path, honor an explicit environment override before the bundled
-   library. Check ABI and all required symbols once. Offer a specific availability
-   exception before any destination is passed. Keep distinct paths independent.
-   Test valid, missing, incomplete and wrong-ABI libraries, including changes
-   after a successful call. This replaces `_library()`, CDLL path inspection,
-   `_native.load_matched` and private explicit-handle operation calls.
-2. **Capabilities.** Expose a stable API revision and a cheap per-operation
-   query such as `backend.supports(operation, src_dtype, dst_dtype, **options)`.
-   Cover the current scalar pairs, 64-bit selection, integer derivative
-   destinations, automatic Gaussian policy, propagation, wide arithmetic,
-   FFT and tensor plans. Return support without dispatching or scanning pixels.
-   Today qim3d uses feature checks including `_SELECT_TYPES` and
-   `_needs_propagation`. Test the current positive and negative combinations
-   without widening the accepted layouts.
-3. **Sampling validation.** Expose a preflight such as
-   `backend.validate_sampling_source(src)` for the existing positive-stride
-   subset. Validate dtype, shape, owner and reachable bytes before reductions.
-   Reject unsafe views without copying. This replaces `_sampling_storage`.
-   Confirm pointer identity and unchanged sentinels. Retain the matching
-   low-level adapter for instrumented dispatch tests until a public diagnostic
-   can verify actual kernel calls without timing overhead.
+**Delivered and integrated in API revision 1.** See the
+[installed wheel checks](CHUNKPROCESSING_WHEEL.md). The following are
+acceptance criteria for future builds.
+
+1. `chunkprocessing.open_backend(path=None)` returns a cached, independently
+   validated backend with bound numerical methods and plans. Preserve
+   explicit path, environment override and bundled library precedence.
+   Invalid overrides, missing assets and incompatible exports must raise
+   `BackendUnavailableError` at selection. A failed operation must never
+   be retried. Keep the module default independent of later selections.
+2. Keep the static `API_REVISION = 1` contracts for dtype pairs, exact
+   integer operations, Gaussian policy, propagation, widened arithmetic,
+   FFT and tensor plans. No runtime capability query is requested. Document
+   incompatible changes under a new revision and provide the corresponding
+   eligibility and ownership rules before qim3d opts in.
+3. `backend.validate_sampling_source(src)` returns the identical array or
+   raises ValueError before any pixel reads. Preserve owner and byte-range
+   validation for dense and positive-stride sampling without repacking.
+4. Continue allowing ABI instrumentation in development builds for pointer,
+   workspace and call-count checks. Production numerical calls on revision
+   1 require no private methods. Publish a pinned candidate with matching
+   source, checksums and platform test results before adding a qim3d extra.
 
 ### Existing buffer requirements
 
@@ -273,8 +271,8 @@ Examples below use NumPy 2.5.5 and SciPy 1.18.1 on macOS arm64. Keep
 different numerical conventions available to other consumers. Please
 document deliberate differences even when no new variant is planned.
 
-1. **Delivered · Matching library.** qim3d calls `load_matched(path)`
-   once per configured library and refuses incomplete pairs. Only the
+1. **Delivered · Matching library.** qim3d calls `open_backend(path)`
+   for API revision 1. The loader validates and caches complete pairs. Only the
    archived adapters still need qim3d's manual export checks. Preserve
    rejection before allocation and never retry an execution failure.
 2. **Resolved · Threshold promotion.** The binding specifies source

@@ -1,6 +1,5 @@
 """Whole-volume compatibility and opt-in checks against the spatial ABI."""
 
-import os
 from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,13 +14,8 @@ from qim3d.operations._slicing_operations import _Slicer
 
 
 @pytest.fixture
-def native(monkeypatch):
-    if os.getenv("QIM3D_TEST_NATIVE") != "1":
-        pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
-    monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
-    assert lib is not None
-    return adapter, lib
+def native(native_abi):
+    return native_abi
 
 
 @pytest.fixture

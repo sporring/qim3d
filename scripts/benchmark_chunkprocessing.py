@@ -50,7 +50,7 @@ def measure(operation, backend, reuse, shape):
     from scipy import ndimage
 
     from qim3d import filters
-    from qim3d.filters import _chunkprocessing
+    from scripts._chunkprocessing_probe import selected_abi
 
     imports = elapsed(start)
     native = backend in ("adapter", "require")
@@ -58,7 +58,7 @@ def measure(operation, backend, reuse, shape):
     setup = 0
     if native:
         start = perf_counter_ns()
-        cp, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
+        cp, lib = selected_abi()
         if lib is None:
             raise RuntimeError("ChunkProcessing unavailable")
         setup = elapsed(start)

@@ -12,8 +12,8 @@ from unittest.mock import patch
 import numpy as np
 
 from qim3d import filters, morphology, operations, segmentation
-from qim3d.filters import _chunkprocessing as cp
 from qim3d.utils._misc import downscale_img
+from scripts._chunkprocessing_probe import selected_abi
 from scripts.benchmark_maximum_calls import sample
 
 
@@ -48,7 +48,7 @@ def main():
         return runpy.run_path(str(args.original / f"_{module}.py"))[name]
 
     os.environ["QIM3D_BACKEND"] = "require"
-    _, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
+    _, lib = selected_abi()
     rng = np.random.default_rng(20261220)
     a = rng.integers(65536, size=(64, 96, 128), dtype="u2")
     f = rng.random(a.shape, dtype="f4")

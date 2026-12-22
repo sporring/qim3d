@@ -16,7 +16,7 @@ from unittest.mock import patch
 import numpy as np
 
 from qim3d import filters
-from qim3d.filters import _chunkprocessing
+from scripts._chunkprocessing_probe import selected_abi
 from scripts.benchmark_chunkprocessing import SEED, SHAPES, SYMBOLS, check_filter_result
 
 VOLUME = "cp_v1_maximum_volume_u16"
@@ -138,7 +138,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     os.environ["QIM3D_BACKEND"] = "require"
     original = runpy.run_path(args.original)
-    cp, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
+    cp, lib = selected_abi()
     if not hasattr(lib, VOLUME):
         raise RuntimeError("Expected the matching batched ChunkProcessing release")
     writer = csv.writer(sys.stdout, lineterminator="\n")

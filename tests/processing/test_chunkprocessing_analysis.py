@@ -1,6 +1,5 @@
 """Whole-volume analysis checks against independent derivatives and tensor fields."""
 
-import os
 from unittest.mock import patch
 
 import numpy as np
@@ -11,13 +10,8 @@ from qim3d.filters import _chunkprocessing as cp
 
 
 @pytest.fixture
-def native(monkeypatch):
-    if os.getenv("QIM3D_TEST_NATIVE") != "1":
-        pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
-    monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
-    assert adapter is not None
-    return lib
+def native(native_abi):
+    return native_abi[1]
 
 
 @pytest.mark.parametrize("dtype,tol", [("f4", 2e-5), ("f8", 1e-10)])
@@ -59,9 +53,9 @@ def test_derivatives(native, dtype, tol):
         np.testing.assert_allclose(component, expected, atol=tol, rtol=tol, strict=True)
 
 
-def test_hessian_eigensystem(native):
+def test_hessian_eigensystem(native, native_abi):
     """Map centered ZYX Hessian components to upper-triangular XYZ fields."""
-    adapter, _ = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
+    adapter, _ = native_abi
     a = np.random.default_rng(42).standard_normal((13, 19, 23), dtype="f4")
     h = np.empty((6, *a.shape), np.float32)
     cp.hessian(a, 1, h)
