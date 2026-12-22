@@ -14,11 +14,14 @@ Dask scheduling model. No streaming interface is requested.
 
 ## Public Python interface
 
-The [refreshed 0.1.0 wheel](CHUNKPROCESSING_WHEEL.md) supplies API
-revision 1. Numerical dispatch, FFT plans and sampling validation now use
-the public backend. The remaining packaging work is to test pinned builds
-across platforms and establish the first published version with this
-contract. The format-specific adapters remain separately configured.
+The [0.1.0 Actions candidate](CHUNKPROCESSING_ACCEPTANCE.md) at
+`a2dbb1c6` passed the core consumer checks on macOS arm64 with Python 3.12.
+Numerical dispatch, FFT plans and sampling validation use public API
+revision 1. Repeat consumer tests on the other platforms. Keep the
+storage release separate. qim3d now [discovers each installed format](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery).
+The 0.1.0 storage bindings still expose their cached handles and bundled
+paths through private APIs. A public loader that verifies the selected
+asset would remove this dependency.
 
 ## Whole-array integration
 

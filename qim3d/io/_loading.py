@@ -853,7 +853,8 @@ def load(
     * **Cloud/Chunked:** Zarr (`.zarr`)
     * **Stacks:** Directories containing sequences of 2D images (TIFF or DICOM series).
 
-    With `CHUNKPROCESSING_TIFF_LIB` configured, automatic TIFF loading can
+    With `chunkprocessing-tiff` installed or `CHUNKPROCESSING_TIFF_LIB`
+    configured, automatic TIFF loading can
     decode eager scalar images and slice directories with ChunkProcessing.
     Virtual stacks and Deflate use tifffile. TIFF loading returns pixels
     without geographic metadata.

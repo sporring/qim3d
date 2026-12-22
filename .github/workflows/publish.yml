@@ -1,10 +1,6 @@
-on:
-  push:
-    tags:
-      # Publish on version tags, e.g. v0.1.0
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+"
+name: Build and publish to PyPI
+
+on: workflow_dispatch
 
 jobs:
   build:
@@ -12,8 +8,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      release: ${{ steps.ref.outputs.release }}
 
     steps:
+    # Manual branch runs build and test only. Publish from a release tag.
+    - name: Check release tag
+      id: ref
+      run: |
+        if [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+((rc|a|b)[0-9]+)?$ ]]; then
+          echo "release=true" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -41,6 +47,7 @@ jobs:
         path: dist/
 
   publish:
+    if: needs.build.outputs.release == 'true'
     needs:
       - build
     runs-on: ubuntu-latest

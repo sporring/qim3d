@@ -1,12 +1,25 @@
 # Installed numerical package trial
 
-Tested qim3d `b41e739` plus this change on `chunkProcessingBackend`.
-Two unpublished candidates share the version 0.1.0 and the same wheel
-filename. Only the refreshed `0.1.0-api1` feed exposes Python API revision 1.
-Its manifest says `local-working-tree`. The adjacent checkout was at
-`646c192` with uncommitted changes. Identify this build by the SHA-256
-below. The earlier trial at `a26188c` is recorded separately.
-Storage still uses its own separately configured adapters.
+See [consumer acceptance for Actions run 51168803403](CHUNKPROCESSING_ACCEPTANCE.md)
+for the exact 0.1.0 wheel hashes, core-only installation, comparison with
+the local baseline and the separate storage checks.
+
+## Local candidate provenance
+
+The tested qim3d code matches `4a23398` on `chunkProcessingBackend`.
+The Python API revision 1 source pin is ChunkProcessing
+`497b1557942099c2447e2f4b7a16ffa1e4936ce3`. Two local 0.1.0 builds have
+the same filename. Use the SHA-256 below for the refreshed `0.1.0-api1`
+wheel. The earlier trial at `a26188c` is recorded separately.
+
+The refreshed feed was built before the commit. Its `REVISION` still says
+`local-working-tree`. All 308 files in its source archive matched the
+corresponding Git blobs at the pin. The wheel's `__init__.py` and
+`_native.py` matched the committed Python bindings byte for byte. All feed
+checksums passed. These checks establish source agreement. The local
+binary has separate provenance from a GitHub Actions build.
+
+Current qim3d [discovers optional storage wheels independently](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery).
 The [fixture snapshot](../tests/fixtures/chunkprocessing/README.md) records
 provenance and comparison commands for the four shared test files.
 
@@ -66,36 +79,50 @@ if the version is unchanged. For an Actions artifact replace the final
 three assignments with the next section. Then use the common verification
 steps. Use a fresh environment for each candidate.
 
-## Future GitHub Actions artifacts
+## Pinned GitHub Actions artifacts
 
-No platform artifact or published package is assumed. Identify the reviewed
-packaging workflow, successful run ID, exact platform artifact and expected
-wheel checksum first. Use an authenticated GitHub CLI with read access.
+Use an authenticated GitHub CLI with read access. Select the successful
+`Candidate packages` workflow run at the pinned revision. Use the final
+artifact produced by the `verified` job. The workflow targets macOS arm64
+and x86-64, Linux x86-64 and Windows x86-64. Set `RUN_ID`, `WHEEL_NAME`
+and the independently reviewed `WHEEL_SHA256` for the target wheel. The
+local wheel digest above is specific to the local build.
+
 [Run metadata](https://cli.github.com/manual/gh_run_view) includes the
 head revision, status and conclusion. [Download by run ID and artifact
 name](https://cli.github.com/manual/gh_run_download) into a fresh directory.
-Set `REVISION` (reviewed full commit containing API revision 1),
-`RUN_ID`, `WORKFLOW` (workflow name), `ARTIFACT`, `WHEEL_NAME` and
-`WHEEL_SHA256` for the reviewed build. Reject a different SHA even if the
-filename matches. The earlier pin
-`a26188c89cc9dbf25fc045f110299c30c0837e0b` predates the new interface.
 
 ```sh
 repo=sporring/ChunkProcessing
-revision=${REVISION:?Supply the reviewed 40-character commit SHA}
-test "${#revision}" = 40 || exit 1
-: "${RUN_ID:?}" "${WORKFLOW:?}" "${ARTIFACT:?}" "${WHEEL_NAME:?}" "${WHEEL_SHA256:?}"
+revision=a2dbb1c6d888d6dc5ef4b95ac967d90e5d98e9f7
+RUN_ID=51168803403
+artifact="chunkprocessing-$revision"
+: "${RUN_ID:?}" "${WHEEL_NAME:?}" "${WHEEL_SHA256:?}"
 observed=$(gh run view "$RUN_ID" -R "$repo" \
     --json headSha,status,conclusion,workflowName \
     --jq '[.headSha,.status,.conclusion,.workflowName] | join(" ")')
-test "$observed" = "$revision completed success $WORKFLOW" || exit 1
-gh run download "$RUN_ID" -R "$repo" --name "$ARTIFACT" --dir "$trial/artifact"
-wheel=$(python -I - "$trial/artifact" "$WHEEL_NAME" <<'PY'
+test "$observed" = "$revision completed success Candidate packages" || exit 1
+gh run download "$RUN_ID" -R "$repo" --name "$artifact" --dir "$trial/artifact"
+wheel=$(python -I - "$trial/artifact" "$revision" "$WHEEL_NAME" <<'PY'
+from hashlib import file_digest
 from pathlib import Path
 import sys
-matches = [p for p in Path(sys.argv[1]).rglob("*.whl") if p.name == sys.argv[2]]
+feed = Path(sys.argv[1])
+if (feed / "REVISION").read_text().strip() != sys.argv[2]:
+    raise SystemExit("Feed revision mismatch")
+manifest = []
+for path in sorted(feed.iterdir()):
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit(f"Unexpected feed entry {path}")
+    if path.name != "SHA256SUMS":
+        with path.open("rb") as stream:
+            digest = file_digest(stream, "sha256").hexdigest()
+        manifest.append(f"{digest}  {path.name}\n")
+if "".join(manifest).encode("ascii") != (feed / "SHA256SUMS").read_bytes():
+    raise SystemExit("Feed checksum mismatch")
+matches = [p for p in feed.glob("chunkprocessing-*.whl") if p.name == sys.argv[3]]
 if len(matches) != 1:
-    raise SystemExit("Expected one matching wheel")
+    raise SystemExit("Expected one numerical wheel")
 print(matches[0])
 PY
 )
@@ -104,10 +131,10 @@ expected=$WHEEL_SHA256
 
 Record the repository, workflow, full commit, run ID and attempt, artifact,
 wheel name, digest, OS, CPU and interpreter with the results. Keep matching
-source and license notices with distributed binaries. The local candidate
-was verified separately. An offline dry run accepted the exact revision
-and rejected a mismatched revision before download. No live Actions
-download was attempted.
+source and license notices with distributed binaries. The consumer trial
+used the supplied download of artifact `17599515592`. To repeat with
+that ZIP, extract into a fresh `$trial/artifact` directory and run the
+revision, manifest and wheel checks above, skipping the GitHub CLI calls.
 
 ## Install and verify either candidate
 
@@ -154,14 +181,69 @@ the separately installed candidate. For Windows use the environment's
 Repeat on each published platform and supported interpreter. No compiler
 is required for these checks.
 
-## API revision 1 verification
+For the broader offline core run keep the three storage switches unset.
+The server and DOI tests are excluded to match the local baseline.
+
+```sh
+QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1 \
+    python -B -m pytest -q tests --ignore=tests/utils/test_server.py \
+    --ignore=tests/utils/test_doi.py
+```
+
+### Separate four-wheel check on macOS arm64
+
+Use another fresh test environment. Set `feed` to the verified extracted
+artifact directory. Check all four wheel digests against the
+[acceptance report](CHUNKPROCESSING_ACCEPTANCE.md). Keep all library
+variables unset. The private handles below are used only to confirm
+which files the installed packages loaded.
+
+```sh
+uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-index --no-deps \
+    "$feed"/chunkprocessing*-0.1.0-py3-none-macosx_11_0_arm64.whl
+python -I -B - "$feed" <<'PY'
+from importlib import import_module
+from pathlib import Path
+import os, sys, zipfile
+
+for suffix in ("", "_tiff", "_zarr", "_hdf5"):
+    name = "chunkprocessing" + suffix
+    assert name.upper() + "_LIB" not in os.environ
+    package = import_module(name)
+    assert package.__version__ == "0.1.0"
+    if not suffix:
+        assert package.API_REVISION == 1
+    lib = package._library() if suffix else package.open_backend()._lib
+    loaded = Path(lib._name).resolve()
+    assert loaded.is_relative_to(Path(sys.prefix).resolve())
+    assert loaded.parent == Path(package.__file__).resolve().parent
+    wheel = Path(sys.argv[1]) / f"{name}-0.1.0-py3-none-macosx_11_0_arm64.whl"
+    with zipfile.ZipFile(wheel) as archive:
+        assert loaded.read_bytes() == archive.read(f"{name}/{loaded.name}")
+    print(name, loaded)
+PY
+```
+
+To reproduce the consumer I/O check, run the following in a fresh
+process with all four library overrides unset. The test switches enable
+native instrumentation. Installing a format wheel is sufficient for
+normal dispatch. Repeat in a core-only environment without the three
+format switches to verify that optional I/O stays on the host.
+
+```sh
+QIM3D_TEST_NATIVE=1 QIM3D_TEST_TIFF=1 QIM3D_TEST_ZARR=1 QIM3D_TEST_HDF5=1 \
+    python -B -m pytest -q tests/io/test_chunkprocessing*.py \
+    tests/processing/test_translation.py
+```
+
+## Local API revision 1 verification
 
 Installed the checksum-verified wheel offline into an isolated Python
 3.12.16 environment with NumPy 2.5.5 on Apple M1, macOS arm64. Verified
 the installed package files against the archive. Tests ran from a separate
 qim3d snapshot without a bridge, checkout path, numerical override or Rust
-compiler. Only the explicit source test used a copied pair of Python source
-modules on `PYTHONPATH` with the matching library selected by path.
+compiler. The explicit source test used the two binding files extracted
+from `497b155` on `PYTHONPATH` and selected the local wheel's library by path.
 
 | Selection | Result |
 |---|---:|

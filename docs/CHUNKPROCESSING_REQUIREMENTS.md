@@ -150,8 +150,8 @@ C, or to ship SciPy as a dependency of ChunkProcessing.
 
 ## P0 · Binding and memory contract
 
-The [installed 0.1.0 trial](CHUNKPROCESSING_WHEEL.md) verifies the local
-macOS arm64 numerical wheel at `a26188c`. Keep native code and adapters
+The [0.1.0 consumer trial](CHUNKPROCESSING_ACCEPTANCE.md) verifies the
+Actions core wheel at `a2dbb1c6` on macOS arm64. Keep native code and adapters
 paired, with fixed operation contracts for each release. Test CPython
 3.12–3.14 on Linux, Windows and macOS without a compiler. Keep ABI checks
 and test symbol availability for each wrapper/library pair. Private ABI v1
@@ -160,7 +160,7 @@ archives and the upstream release review. Leave qim3d's MIT license intact.
 
 ### Public Python requests after the wheel trial
 
-**Delivered and integrated in API revision 1.** See the
+**Delivered at ChunkProcessing `497b155` and integrated in API revision 1.** See the
 [installed wheel checks](CHUNKPROCESSING_WHEEL.md). The following are
 acceptance criteria for future builds.
 
@@ -180,8 +180,10 @@ acceptance criteria for future builds.
    validation for dense and positive-stride sampling without repacking.
 4. Continue allowing ABI instrumentation in development builds for pointer,
    workspace and call-count checks. Production numerical calls on revision
-   1 require no private methods. Publish a pinned candidate with matching
-   source, checksums and platform test results before adding a qim3d extra.
+   1 require no private methods. Verify the other platform builds and the
+   published core install before adding a qim3d extra. Keep the optional
+   format extras out of the initial install instructions until their
+   matching 0.1.0 packages are available.
 
 ### Existing buffer requirements
 

@@ -12,6 +12,7 @@ import tifffile
 import zarr
 
 import qim3d
+from qim3d.io import _storage
 
 
 def measure(label, data, extension, compression=False, *, raw=False):
@@ -60,14 +61,15 @@ def measure(label, data, extension, compression=False, *, raw=False):
 
 
 if __name__ == "__main__":
+    os.environ["QIM3D_BACKEND"] = "require"
+    for name in ("HDF5", "ZARR"):
+        if not _storage._binding(name)[1]:
+            raise SystemExit(
+                f"Install chunkprocessing-{name.lower()} or set CHUNKPROCESSING_{name}_LIB"
+            )
     fly = tifffile.imread(
         Path(qim3d.__file__).parent / "examples" / "fly_150x256x256.tif"
     )
-    for name in ("HDF5", "ZARR"):
-        if not os.getenv(f"CHUNKPROCESSING_{name}_LIB"):
-            raise SystemExit(
-                f"Set CHUNKPROCESSING_{name}_LIB to require native execution"
-            )
     for label, data in (
         ("UInt16", np.arange(64 * 96 * 128, dtype="u2").reshape(64, 96, 128)),
         ("Fly", fly),

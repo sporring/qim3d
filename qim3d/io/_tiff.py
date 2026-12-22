@@ -6,37 +6,11 @@ from contextlib import nullcontext
 
 import numpy as np
 
-
-def _adapter():
-    try:
-        from bindings.python import chunkprocessing_tiff
-    except ImportError:
-        # The standalone TIFF build puts bindings/python directly on PYTHONPATH.
-        import chunkprocessing_tiff
-    return chunkprocessing_tiff
+from . import _storage
 
 
 def _binding(*, writing=False):
-    path = os.getenv("CHUNKPROCESSING_TIFF_LIB")
-    if not path:
-        return None, False
-
-    from qim3d.filters._chunkprocessing import backend
-
-    mode = backend()
-    if mode == "original" or (writing and mode == "auto"):
-        return None, False
-    try:
-        tif = _adapter()
-
-        # The binding caches one CDLL per process, independently of the CPU library.
-        if tif._library()._name != path:
-            raise OSError("TIFF library path changed after initialization")
-    except (ImportError, OSError, AttributeError) as exc:
-        if mode == "require":
-            raise RuntimeError("ChunkProcessing TIFF binding unavailable") from exc
-        return None, False
-    return tif, mode == "require"
+    return _storage._binding("TIFF", prefer=not writing)
 
 
 def _unsupported(required):

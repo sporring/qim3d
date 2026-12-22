@@ -9,12 +9,12 @@ or guarantee that copying pixels preserves GeoKeys or coordinate systems.
 
 ## Dispatch contract
 
-Set `CHUNKPROCESSING_TIFF_LIB` to the matched release library and put the
-ChunkProcessing checkout or its `bindings/python` directory on `PYTHONPATH`.
-Without the library variable TIFF I/O
-continues to use tifffile independently of numerical backend selection.
-With it set, `QIM3D_BACKEND=original` bypasses the binding, `auto` uses eligible
-requests and `require` rejects missing bindings and unsupported requests.
+Installing `chunkprocessing-tiff` enables [independent discovery](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery).
+For source development set `CHUNKPROCESSING_TIFF_LIB` to the matched release
+library and put the checkout or its `bindings/python` directory on `PYTHONPATH`.
+With neither package nor path, TIFF I/O continues to use tifffile.
+`QIM3D_BACKEND=original` bypasses the binding, `auto` uses eligible reads
+and `require` rejects broken installations and unsupported requests.
 Choose the library once per process. Automatic mode keeps Deflate on
 tifffile while upstream investigates codec performance. Strict mode exercises
 native Deflate with the default codec level. Both paths must be lossless.
@@ -43,6 +43,9 @@ native Deflate with the default codec level. Both paths must be lossless.
   during decoding, writing or finalization propagate without a second attempt.
 
 ## Local build and verification
+
+With the [installed wheel](CHUNKPROCESSING_WHEEL.md), leave the library
+variable unset and run the test and benchmark commands below directly.
 
 With the matching source trees side by side, run from qim3d on macOS.
 Keep the build outside both dependencies. A matched release build also

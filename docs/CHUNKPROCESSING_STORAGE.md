@@ -8,12 +8,26 @@ and `qim3d.io.save(path, data, replace=False, compression=False, ..., chunk_shap
 These are whole-array operations for trusted local files with stable metadata.
 No new streaming or Dask API.
 
-Set `CHUNKPROCESSING_HDF5_LIB` and/or `CHUNKPROCESSING_ZARR_LIB` to enable
-each adapter independently. Without its variable the format retains the
-original implementation even during strict numerical experiments.
-With it set, `QIM3D_BACKEND=original` bypasses the binding, `auto` permits
-fallback during eligibility checks and `require` checks actual dispatch.
-Strict mode raises `RuntimeError` for missing configured libraries and
+### Independent storage discovery
+
+`_storage._binding(name, *, prefer=True)` returns the format adapter and a
+strict-mode flag, or `(None, False)` for the host path. Install any subset of
+`chunkprocessing-hdf5`, `chunkprocessing-zarr` and [`chunkprocessing-tiff`](CHUNKPROCESSING_TIFF.md).
+Each package selects its own bundled library on first use, independently
+of the numerical wheel and the other formats. A missing package or a bare
+source module without a library path leaves that format on the host even
+in strict numerical experiments.
+
+For development, a nonempty `CHUNKPROCESSING_HDF5_LIB`,
+`CHUNKPROCESSING_ZARR_LIB` or `CHUNKPROCESSING_TIFF_LIB` selects the exact
+library and allows a matching source binding. An empty value disables
+that format. Restart Python to change a loaded library. Reject a cached
+handle that disagrees with the current override or bundled asset.
+
+`QIM3D_BACKEND=original` bypasses discovery. In `auto`, skip nonpreferred
+operations before import and allow fallback during preflight. In `require`,
+check actual dispatch for each installed or explicitly configured format.
+Strict mode raises `RuntimeError` for broken packages or unavailable libraries and
 `NotImplementedError` for layouts rejected by qim3d. The native readers
 report unsupported metadata and file errors alike as `OSError` during open.
 Strict mode preserves that error. Automatic mode can use the host reader
@@ -78,6 +92,10 @@ remains available to exercise all supported paths. Avoid a nominal scratch
 chunk as large as the entire volume for an oversized edge block.
 
 ## Reproduction
+
+For installed packages, follow the [wheel checks](CHUNKPROCESSING_WHEEL.md)
+and run `python -m scripts.benchmark_storage` with both format wheels installed.
+The benchmark checks strict availability before timing.
 
 Run from qim3d with the matched ChunkProcessing checkout alongside it.
 Build artifacts go to a temporary directory. These examples use macOS.

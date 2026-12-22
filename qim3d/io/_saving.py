@@ -447,8 +447,9 @@ def save(
     * **Medical:** DICOM (`.dcm`) - *Saves as a series if a directory is provided.*
 
     Automatic TIFF saves use tifffile. The optional ChunkProcessing writer
-    can be tested on new scalar images with `QIM3D_BACKEND=require` and
-    `CHUNKPROCESSING_TIFF_LIB` configured. It does not copy GeoTIFF tags.
+    can be tested on new scalar images with `QIM3D_BACKEND=require` and either
+    `chunkprocessing-tiff` installed or `CHUNKPROCESSING_TIFF_LIB` configured.
+    It does not copy GeoTIFF tags.
 
     Args:
         path (str or os.PathLike):

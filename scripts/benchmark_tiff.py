@@ -10,6 +10,7 @@ import numpy as np
 import tifffile
 
 import qim3d
+from qim3d.io import _storage
 
 
 def measure(case, data, source=None, *, stack=False, compression=False):
@@ -47,10 +48,9 @@ def measure(case, data, source=None, *, stack=False, compression=False):
 
 
 if __name__ == "__main__":
-    if not os.getenv("CHUNKPROCESSING_TIFF_LIB"):
-        raise SystemExit(
-            "Set CHUNKPROCESSING_TIFF_LIB to require native TIFF execution"
-        )
+    os.environ["QIM3D_BACKEND"] = "require"
+    if not _storage._binding("TIFF")[1]:
+        raise SystemExit("Install chunkprocessing-tiff or set CHUNKPROCESSING_TIFF_LIB")
     examples = Path(qim3d.__file__).parent / "examples"
     fly = examples / "fly_150x256x256.tif"
     fibers = examples / "fibers_150x150x150.tif"

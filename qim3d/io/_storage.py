@@ -13,21 +13,39 @@ _REAL = tuple(
 _ZARR = _REAL + (np.dtype("c8"), np.dtype("c16"))
 
 
+def _adapter(module, path):
+    if path:
+        # Keep paired source bindings available for explicit development builds.
+        try:
+            return import_module("bindings.python." + module)
+        except ImportError:
+            return import_module(module)
+
+    try:
+        adapter = import_module(module)
+    except ModuleNotFoundError as exc:
+        if exc.name == module:
+            return None
+        raise
+    # Standalone source modules have no bundled library.
+    return adapter if adapter.__package__ == module else None
+
+
 def _binding(name, *, prefer=True):
-    path = os.getenv(f"CHUNKPROCESSING_{name}_LIB")
-    if not path:
-        return None, False
+    """Select one optional format independently of the numerical library."""
     from qim3d.filters._chunkprocessing import backend
 
     mode = backend()
-    if mode == "original" or (mode == "auto" and not prefer):
+    path = os.getenv(f"CHUNKPROCESSING_{name}_LIB")
+    if mode == "original" or (mode == "auto" and not prefer) or path == "":
         return None, False
     module = "chunkprocessing_" + name.lower()
     try:
-        try:
-            adapter = import_module("bindings.python." + module)
-        except ImportError:
-            adapter = import_module(module)
+        adapter = _adapter(module, path)
+        if adapter is None:
+            return None, False
+        if path is None:
+            path = import_module(module + "._asset").LIBRARY
         # Each binding caches a single library for the lifetime of the process.
         if adapter._library()._name != path:
             raise OSError("Native library path changed after initialization")

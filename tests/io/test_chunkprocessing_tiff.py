@@ -15,10 +15,12 @@ import qim3d
 def native(monkeypatch):
     if os.getenv("QIM3D_TEST_TIFF") != "1":
         pytest.skip("Set QIM3D_TEST_TIFF=1 with the matched TIFF binding")
-    from qim3d.io import _tiff
+    from qim3d.io import _storage
 
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    return _tiff._adapter()._library()
+    adapter, required = _storage._binding("TIFF")
+    assert required
+    return adapter._library()
 
 
 def assert_pixels(actual, expected):
