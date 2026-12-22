@@ -59,7 +59,7 @@ def compare(lib, shape):
 
 
 if __name__ == "__main__":
-    adapter, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
     if lib is None or not hasattr(adapter, "fft_plan"):
         raise RuntimeError("Set up the matching FFT adapter and shared library first")
     for shape in SHAPES:

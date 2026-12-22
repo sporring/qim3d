@@ -26,7 +26,7 @@ def native(monkeypatch):
     from qim3d.filters import _chunkprocessing
 
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = _chunkprocessing._load(os.environ["CHUNKPROCESSING_LIB"])
+    adapter, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
     assert lib is not None
     return adapter, lib
 
@@ -104,8 +104,7 @@ def test_maximum_borrows_volume(native, shape):
 
 
 def test_shared_fixtures(native):
-    adapter, _ = native
-    fixtures = Path(adapter.__file__).resolve().parents[2] / "tests" / "fixtures"
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "chunkprocessing"
     case = json.loads((fixtures / "array-filters.json").read_text())
     cube = np.array(case["cube"], dtype=np.uint16).reshape(2, 2, 2)
     np.testing.assert_array_equal(filters.median(cube, 2).ravel(), case["median2"])

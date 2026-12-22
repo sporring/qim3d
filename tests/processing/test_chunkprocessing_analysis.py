@@ -15,7 +15,7 @@ def native(monkeypatch):
     if os.getenv("QIM3D_TEST_NATIVE") != "1":
         pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
     assert adapter is not None
     return lib
 
@@ -61,7 +61,7 @@ def test_derivatives(native, dtype, tol):
 
 def test_hessian_eigensystem(native):
     """Map centered ZYX Hessian components to upper-triangular XYZ fields."""
-    adapter, _ = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    adapter, _ = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
     a = np.random.default_rng(42).standard_normal((13, 19, 23), dtype="f4")
     h = np.empty((6, *a.shape), np.float32)
     cp.hessian(a, 1, h)

@@ -127,7 +127,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     baseline = runpy.run_path(args.original_tensor)["structure_tensor"]
     os.environ["QIM3D_BACKEND"] = "require"
-    adapter, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
     if lib is None or not hasattr(adapter, "symmetric_eigensystem3_into"):
         raise RuntimeError("The matched batched eigensolver release is required")
     a = np.random.default_rng(42).standard_normal(args.shape, dtype="f4")

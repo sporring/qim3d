@@ -157,7 +157,7 @@ def test_layouts(fallback, volume, tmp_path):
 )
 def test_maximum_options(monkeypatch, volume, options):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
-    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", "")
     np.testing.assert_array_equal(
         filters.Maximum(**options)(volume),
         ndimage.maximum_filter(volume, **options),
@@ -394,7 +394,7 @@ def test_spatial_fallback(fallback, monkeypatch, volume, name):
 
 def test_gaussian_options(monkeypatch, volume):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
-    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", "")
     for options in (
         dict(order=1),
         dict(axes=(2, 0), order=(1, 0)),
@@ -506,7 +506,7 @@ def test_legacy_adapter_fallback(monkeypatch, volume):
 
 def test_negative_zero_exterior(monkeypatch):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
-    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", "")
     a = np.zeros((2, 2, 3), dtype=np.float32)
     for name in ("median", "minimum", "maximum"):
         for size, cval in ((2, -1e-80), (2, -0.0), (3, -0.0)):
@@ -517,7 +517,7 @@ def test_negative_zero_exterior(monkeypatch):
 
 
 def test_expanded_options_without_library(monkeypatch, volume):
-    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", "")
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     for name in ("minimum", "median", "gaussian"):
         fn = getattr(filters, name)

@@ -16,7 +16,7 @@ def native(monkeypatch):
     if os.getenv("QIM3D_TEST_NATIVE") != "1":
         pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
     assert lib is not None and hasattr(adapter, "fft_plan")
     return lib
 

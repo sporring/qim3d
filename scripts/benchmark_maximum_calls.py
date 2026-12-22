@@ -21,22 +21,19 @@ from scripts.benchmark_chunkprocessing import SEED, SHAPES, SYMBOLS, check_filte
 
 VOLUME = "cp_v1_maximum_volume_u16"
 
-# Compile against the current header and release the GIL as in the binding.
+# Standalone v1 timing stub. Use the actual loaded symbol’s ctypes signature.
 NOOP = """
-#include "chunkprocessing.h"
+#include <stdint.h>
 int32_t cp_v1_maximum_volume_u16(uint64_t d, uint64_t h, uint64_t w,
-    const uint16_t *src, uint64_t n, uint16_t *dst, uint64_t m) { return CP_OK; }
+    const uint16_t *src, uint64_t n, uint16_t *dst, uint64_t m) { return 0; }
 """
 
 
-def build_noop(cp, lib, directory):
-    include = (
-        Path(cp.__file__).resolve().parents[2] / "crates/chunkprocessing-ffi/include"
-    )
+def build_noop(lib, directory):
     path = Path(directory) / "noop.so"
     link = "-dynamiclib" if sys.platform == "darwin" else "-shared"
     subprocess.run(
-        ["cc", "-O2", link, "-fPIC", "-I", include, "-o", path, "-xc", "-"],
+        ["cc", "-O2", link, "-fPIC", "-o", path, "-xc", "-"],
         input=NOOP,
         text=True,
         check=True,
@@ -141,7 +138,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     os.environ["QIM3D_BACKEND"] = "require"
     original = runpy.run_path(args.original)
-    cp, lib = _chunkprocessing._load(os.environ["CHUNKPROCESSING_LIB"])
+    cp, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
     if not hasattr(lib, VOLUME):
         raise RuntimeError("Expected the matching batched ChunkProcessing release")
     writer = csv.writer(sys.stdout, lineterminator="\n")
@@ -160,7 +157,7 @@ if __name__ == "__main__":
         writer.writerows(compare_filters(original, lib))
     else:
         with tempfile.TemporaryDirectory() as directory:
-            noop = build_noop(cp, lib, directory)
+            noop = build_noop(lib, directory)
             for shape in [*SHAPES, (512, 16, 16)]:
                 writer.writerows(measure(shape, original["maximum"], cp, lib, noop))
                 sys.stdout.flush()

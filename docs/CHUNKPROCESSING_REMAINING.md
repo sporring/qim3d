@@ -255,8 +255,10 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
    a documented optional reference extra with actionable errors for gaps.
    Preserve current user behavior until that decision is made. Test a
    fresh installed wheel on Linux, Windows and macOS with and without
-   the native asset. A source checkout and an environment variable
-   currently supply the private adapter and library.
+   the native asset. The [local 0.1.0 trial](CHUNKPROCESSING_WHEEL.md)
+   passed on macOS arm64 without a source checkout or path override.
+   Validate the remaining platform artifacts and replace private loader
+   and capability checks when a stable public interface is available.
 2. **Complete validation for the supported surface.** Eligible filters
    now normalize integer arguments, real masks and filter grid aliases.
    qim3d handles the size/footprint warning and common errors for axes,

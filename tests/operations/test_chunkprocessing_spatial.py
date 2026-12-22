@@ -19,7 +19,7 @@ def native(monkeypatch):
     if os.getenv("QIM3D_TEST_NATIVE") != "1":
         pytest.skip("set QIM3D_TEST_NATIVE=1 for ABI tests")
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    adapter, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    adapter, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
     assert lib is not None
     return adapter, lib
 
@@ -35,7 +35,7 @@ def test_spatial_fallback(monkeypatch, volume):
     from qim3d import _spatial
 
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
-    monkeypatch.delenv("CHUNKPROCESSING_LIB", raising=False)
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", "")
     mask = volume > 40000
     np.testing.assert_array_equal(
         segmentation.connected_components(mask).labels, ndimage.label(mask)[0]

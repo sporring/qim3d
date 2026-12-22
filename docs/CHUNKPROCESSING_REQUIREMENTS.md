@@ -151,12 +151,41 @@ C, or to ship SciPy as a dependency of ChunkProcessing.
 
 ## P0 · Binding and memory contract
 
-Provide a separately versioned `chunkprocessing` wheel, with a matching
-native build and fixed operation contracts for each release. Test CPython
+The [installed 0.1.0 trial](CHUNKPROCESSING_WHEEL.md) verifies the local
+macOS arm64 numerical wheel at `a26188c`. Keep native code and adapters
+paired, with fixed operation contracts for each release. Test CPython
 3.12–3.14 on Linux, Windows and macOS without a compiler. Keep ABI checks
 and test symbol availability for each wrapper/library pair. Private ABI v1
 alone does not guarantee newer functions. Preserve notices, matching source
 archives and the upstream release review. Leave qim3d's MIT license intact.
+
+### Public Python requests after the wheel trial
+
+1. **Matched backend selection.** Provide `chunkprocessing.open_backend(path=None)`
+   returning a cached object exposing the public whole-array calls and plans.
+   Without a path, honor an explicit environment override before the bundled
+   library. Check ABI and all required symbols once. Offer a specific availability
+   exception before any destination is passed. Keep distinct paths independent.
+   Test valid, missing, incomplete and wrong-ABI libraries, including changes
+   after a successful call. This replaces `_library()`, CDLL path inspection,
+   `_native.load_matched` and private explicit-handle operation calls.
+2. **Capabilities.** Expose a stable API revision and a cheap per-operation
+   query such as `backend.supports(operation, src_dtype, dst_dtype, **options)`.
+   Cover the current scalar pairs, 64-bit selection, integer derivative
+   destinations, automatic Gaussian policy, propagation, wide arithmetic,
+   FFT and tensor plans. Return support without dispatching or scanning pixels.
+   Today qim3d uses feature checks including `_SELECT_TYPES` and
+   `_needs_propagation`. Test the current positive and negative combinations
+   without widening the accepted layouts.
+3. **Sampling validation.** Expose a preflight such as
+   `backend.validate_sampling_source(src)` for the existing positive-stride
+   subset. Validate dtype, shape, owner and reachable bytes before reductions.
+   Reject unsafe views without copying. This replaces `_sampling_storage`.
+   Confirm pointer identity and unchanged sentinels. Retain the matching
+   low-level adapter for instrumented dispatch tests until a public diagnostic
+   can verify actual kernel calls without timing overhead.
+
+### Existing buffer requirements
 
 * Start with plain native-endian, aligned, C-order NumPy arrays. Spatial
   order is ZYX, X fastest, with explicit axes on other ranks. Inputs may

@@ -1,5 +1,6 @@
 # Experimental filter backend contract
 
+See [installed numerical wheels](CHUNKPROCESSING_WHEEL.md) for the 0.1.0 trial and artifact checks.
 See [optional TIFF I/O](CHUNKPROCESSING_TIFF.md) and [local HDF5 and Zarr](CHUNKPROCESSING_STORAGE.md) for the independent storage bindings.
 
 Target qim3d `d2d9cc0` plus this integration on `chunkProcessingBackend`
@@ -126,10 +127,12 @@ before handing off storage and provide a strict comparison mode.
 | `require` | ChunkProcessing | NotImplementedError | RuntimeError |
 
 An unknown mode raises ValueError. Existing size/footprint validation comes
-first. Keep debug logging for native hits and auto fallback reasons. Load
-`bindings.python._native` from the developer's Python path only on demand,
-calling `load_matched(CHUNKPROCESSING_LIB)` once per configured path. Require a matching generic
-scalar release. Treat an incomplete library as unavailable
+first. Keep debug logging for native hits and auto fallback reasons.
+Discover a matching numerical wheel lazily. Let the package resolve its
+bundled library unless `CHUNKPROCESSING_LIB` is set. That explicit path
+takes precedence even when invalid. For overrides prefer the development
+adapter if supplied on the Python path, otherwise use the installed
+adapter's `load_matched(path)`. Treat an incomplete library as unavailable
 before allocating a result. An older
 matched pair can still execute its supported subset. Treat a plan
 constructor's ValueError as an unsupported argument before handing over
@@ -637,10 +640,11 @@ release build separately and verify complete results before reporting.
 
 The native filter routes are implemented in
 [`_chunkprocessing.py`](../qim3d/filters/_chunkprocessing.py). Only their
-computational calls change. No new import for users. The optional module
-is currently a private namespace in the external source tree. Use a
-trusted matching checkout and an absolute library path. Start a fresh
-process after replacing an adapter or rebuilding a library at the same path.
+computational calls change. No new import for users. For an installed
+wheel follow the
+[installation and acceptance procedure](CHUNKPROCESSING_WHEEL.md).
+The source alternative below uses a matching checkout and an absolute
+library path. Start a fresh process after changing a build in place.
 
 From the qim3d root, with the project test dependencies installed and a
 64-bit Rust toolchain for the optional build, run the following in a POSIX
@@ -669,9 +673,9 @@ python -m scripts.benchmark_chunkprocessing > "$out/measurements.jsonl"
 The [paired benchmark](../scripts/benchmark_maximum_calls.py) compares
 the first five public filters with unmodified qim3d using `--filters`. Without
 that flag it isolates maximum call overhead on macOS or Linux. This
-second mode requires `cc` to compile a temporary no-op function against
-the upstream header. It uses the same GIL-releasing ctypes interface as
-the adapter. Run after the exports above.
+second mode requires `cc` to compile a standalone v1 no-op timing stub.
+It uses the same GIL-releasing ctypes interface as the adapter. Run after
+the exports above.
 
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
@@ -703,13 +707,10 @@ default. Set `QIM3D_BACKEND=original` for the control or
 
 ## Packaging
 
-Keep qim3d MIT. Ship no native binary, source copy or required dependency
-in this experiment. Replace the developer namespace import with a lazy
-import from a separately versioned ChunkProcessing wheel once available.
-Test optional installation, missing and incompatible versions, rollback
-and wheel-only installs without compilers on Windows, Linux and macOS
-across supported Python versions. Keep an explicit compatibility matrix
-for wheels, ABI and SciPy builds.
+Keep qim3d MIT. The numerical wheel is optional and installed separately.
+The [candidate report](CHUNKPROCESSING_WHEEL.md) records installation,
+benchmarks, rollback, outstanding platform tests and the proposed extra.
+No native binaries or upstream implementation ship with qim3d.
 
 Follow ChunkProcessing's release checklist in its README and
 docs/REVIEW.md. Before distribution confirm the proposed MPL-2.0 coverage,
@@ -717,7 +718,8 @@ contributor rights, matching source availability and license information
 for each binary, including covered changes. Preserve qim3d's MIT notice
 and upstream notices (including Gorpho/pygorpho attribution for morphology
 parameters where applicable). Audit linked libraries and fixture provenance
-separately. This experiment reads the shared fixtures in place.
+separately. The [pinned fixture snapshot](../tests/fixtures/chunkprocessing/README.md)
+is used only by tests.
 
 ## Migration assessment
 

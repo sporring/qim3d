@@ -5,6 +5,7 @@ import logging
 import math
 import os
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -56,14 +57,46 @@ def _has_integer64(adapter, dtype):
     return dtype in getattr(adapter, "_SELECT_TYPES", ())
 
 
+def _installed(path):
+    # The 0.1 package exposes whole-array functions but no public matched
+    # handle. Keep the loader and explicit-handle adapter from the same wheel.
+    try:
+        import chunkprocessing as package
+        import chunkprocessing._native as _native
+    except ImportError:
+        return None, None
+    version = getattr(package, "__version__", "")
+    if not version.startswith("0.1.") or not _has_extensions(_native):
+        return None, None
+    if path is not None:
+        lib = _native.load_matched(path)
+    else:
+        try:
+            lib = package._library()
+        except (AttributeError, OSError, RuntimeError):
+            return None, None
+        # The package caches its first handle, even if an earlier override
+        # has since been removed. Do not silently reuse an external binary.
+        if (
+            lib is None
+            or Path(lib._name).parent != Path(package.__file__).resolve().parent
+        ):
+            return None, None
+    return (_native, lib) if lib is not None else (None, None)
+
+
 @lru_cache(maxsize=1)
 def _load(path):
+    if path is None:
+        return _installed(None)
     if not path:
         return None, None
+    # An explicit development override may be paired with a source checkout.
+    # Never fall through to the bundled binary when an override fails.
     try:
         from bindings.python import _native
     except ImportError:
-        return None, None
+        return _installed(path)
     if _has_extensions(_native):
         lib = _native.load_matched(path)
         return (_native, lib) if lib is not None else (None, None)
@@ -681,9 +714,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
 
 def tophat(volume, radius, background, dask):
     selection = backend()
-    if selection == "original" or (
-        selection == "auto" and not os.getenv("CHUNKPROCESSING_LIB")
-    ):
+    if selection == "original":
         return NotImplemented
     if not (
         _volume(volume, dask)
@@ -696,6 +727,10 @@ def tophat(volume, radius, background, dask):
         )
     ):
         return _unsupported(selection, "tophat")
+
+    # Avoid constructing the ball when the original implementation will run.
+    if selection == "auto" and _binding(selection, "tophat")[1] is None:
+        return NotImplemented
 
     # The integer ball is symmetric, so complementing an opening gives
     # a closing. Integer subtraction cancels modulo the dtype.

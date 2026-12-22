@@ -58,7 +58,7 @@ def measure(operation, backend, reuse, shape):
     setup = 0
     if native:
         start = perf_counter_ns()
-        cp, lib = _chunkprocessing._load(os.environ["CHUNKPROCESSING_LIB"])
+        cp, lib = _chunkprocessing._load(os.getenv("CHUNKPROCESSING_LIB"))
         if lib is None:
             raise RuntimeError("ChunkProcessing unavailable")
         setup = elapsed(start)

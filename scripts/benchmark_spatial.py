@@ -48,7 +48,7 @@ def main():
         return runpy.run_path(str(args.original / f"_{module}.py"))[name]
 
     os.environ["QIM3D_BACKEND"] = "require"
-    _, lib = cp._load(os.environ["CHUNKPROCESSING_LIB"])
+    _, lib = cp._load(os.getenv("CHUNKPROCESSING_LIB"))
     rng = np.random.default_rng(20261220)
     a = rng.integers(65536, size=(64, 96, 128), dtype="u2")
     f = rng.random(a.shape, dtype="f4")
