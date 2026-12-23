@@ -88,6 +88,10 @@ content-type = "text/markdown"
 qim3d = "qim3d.cli:main"
 
 [project.optional-dependencies]
+# Keep platform-specific wheels opt-in, including for the portable "all" extra.
+chunkprocessing = ["chunkprocessing==0.1.0"]
+chunkprocessing-all = ["chunkprocessing[tiff,zarr,hdf5]==0.1.0"]
+
 deep-learning = [
     "torch>=2.0.1",
     "torchvision>=0.15.2",

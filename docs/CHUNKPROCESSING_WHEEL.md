@@ -1,4 +1,55 @@
-# Installed numerical package trial
+# ChunkProcessing Python packages
+
+## Public installation
+
+Use [ChunkProcessing 0.1.0 from PyPI](https://pypi.org/project/chunkprocessing/0.1.0/).
+From a checkout of this qim3d branch choose one of the following.
+
+```sh
+# Numerics including FFT
+python -m pip install ".[chunkprocessing]"
+
+# Numerics and all three I/O libraries
+python -m pip install ".[chunkprocessing-all]"
+```
+
+The complete extra delegates the format versions to
+`chunkprocessing[tiff,zarr,hdf5]==0.1.0`. For a subset, install e.g.
+`python -m pip install "chunkprocessing[tiff,zarr]==0.1.0"` alongside this
+qim3d version. Individual format packages also work independently.
+Keep the base installation, `all` and ordinary test environments free of
+platform-specific requirements. The release has wheels for macOS 11+
+on Apple Silicon and Intel, Windows x64 and Linux x64 with glibc 2.35+.
+No Rust toolchain, import bridge or library overrides are needed.
+
+With `QIM3D_BACKEND=auto` (the default), supported calls use the installed
+packages according to the numerical and [storage](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery)
+policies. Use `original` to bypass discovery. Use `require` for targeted
+native checks. Missing optional formats remain on the host.
+
+### Development and verification
+
+Run the following from the project root in a clean shell with no
+`PYTHONPATH` or `CHUNKPROCESSING*_LIB` overrides. Use `--extra chunkprocessing`
+for a numerical-only installation and omit the three format test switches.
+
+```sh
+export QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1
+export QIM3D_TEST_TIFF=1 QIM3D_TEST_HDF5=1 QIM3D_TEST_ZARR=1
+uv run --locked --no-default-groups --group test --extra chunkprocessing-all \
+    python -m pytest tests/test_chunkprocessing_wheel.py tests/filters \
+    tests/io tests/processing/test_translation.py
+```
+
+To test a source change, follow the [numerical source build](CHUNKPROCESSING.md#local-reproduction-and-status),
+[TIFF](CHUNKPROCESSING_TIFF.md#local-build-and-verification) or
+[HDF5 and Zarr](CHUNKPROCESSING_STORAGE.md#reproduction) instructions.
+Use the matching binding and absolute library path, unset `QIM3D_TEST_WHEEL`
+and start a new interpreter. Explicit overrides take precedence over the
+installed packages. Unset the overrides and checkout path and restart
+Python to return to the released wheels.
+
+## Pre-release verification history
 
 See [consumer acceptance for Actions run 51168803403](CHUNKPROCESSING_ACCEPTANCE.md)
 for the exact 0.1.0 wheel hashes, core-only installation, comparison with
@@ -389,27 +440,3 @@ python -B -m scripts.benchmark_maximum_calls "$trial/original.py"
 python -B -m scripts.benchmark_translation
 python -B -m scripts.benchmark_chunkprocessing '["maximum","require",true,[64,96,128]]'
 ```
-
-## Optional dependency decision
-
-Keep the unpublished candidate out of `pyproject.toml`, the lockfile and
-the `all` extra. Once the registry name and supported wheels are confirmed,
-consider this entry under the existing `[project.optional-dependencies]`.
-
-```toml
-chunkprocessing = ["chunkprocessing>=0.1.0,<0.2"]
-```
-
-Set the lower bound to the first published version verified to provide
-Python API revision 1. The example assumes 0.1.0 meets that condition.
-Keep a conservative minor bound until the compatibility policy is known.
-Test the [public API contract](CHUNKPROCESSING_REQUIREMENTS.md#public-python-requests-after-the-wheel-trial)
-on every supported platform. No runtime operation query is required.
-
-Test CPython 3.12–3.14 on the supported Linux, Windows and macOS targets.
-Keep the optional numerical dependency independent of storage packages
-and the existing SciPy fallback. To bypass it set `QIM3D_BACKEND=original`.
-To test an uninstalled environment remove the package in the isolated
-environment, unset all overrides and start a fresh interpreter. Restart
-after replacing a library in place. Changing the numerical override to a
-different path takes effect on the next selection.

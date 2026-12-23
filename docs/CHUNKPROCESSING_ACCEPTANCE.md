@@ -1,11 +1,41 @@
 # ChunkProcessing 0.1.0 Python consumer acceptance
 
-**Recommend releasing the core wheel first.** No core release blocker
-was found on macOS arm64 with Python 3.12. Defer the storage extras.
-The [follow-up discovery checks](#storage-discovery) passed on the same wheels.
-Linux, Windows, Intel macOS and other Python versions need separate
-consumer coverage. The producer's cross-platform run covers a different
-test surface.
+## Public release on PyPI
+
+On 23 December 2026 all four [public packages](CHUNKPROCESSING_WHEEL.md#public-installation)
+were available at 0.1.0. All 16 wheel digests in PyPI metadata matched
+the corresponding files from Actions run 51168803403. On macOS arm64,
+pip downloaded the four wheels directly from PyPI. A fresh Python 3.12.16
+environment installed the locked `chunkprocessing-all` extra with uv.
+All installed package files and the selected native libraries matched the
+pip downloads byte for byte. The numerical binding reported API revision 1.
+
+With all four PyPI packages installed, the broader offline suite passed
+728 tests with 84 warnings, matching the Actions candidate. It excluded
+the server and DOI modules as before. The new manual workflow command
+also passed all 439 selected tests locally. No library overrides or
+ChunkProcessing checkout were on the import path for these checks.
+
+The numerical-only extra passed all 253 required-native tests and all 388
+automatic-dispatch checks, matching the candidate. A separate run without
+ChunkProcessing passed 138 checks and skipped 322 opt-in cases across the
+automatic-dispatch and storage selections. In that environment, installing
+`.[chunkprocessing]` with pip from the downloaded wheels added only the
+core package. Installing `.[chunkprocessing-all]` then added the three
+format packages.
+
+A separate source development check paired the matching Python bindings at `c2be85e`
+with relocated copies of the four released libraries. All four source
+adapters took precedence over installed wheels when given explicit paths.
+All 270 selected native filter, storage and translation tests passed.
+This exercised source selection without recompiling Rust.
+
+Locked runtime installation dry runs with Python 3.12 selected all four
+packages for Windows x64, Linux x64 (glibc 2.35) and both macOS architectures.
+The existing test group additionally requires PyTorch 2.15.0, whose macOS
+wheel targets Apple Silicon on macOS 14+. Intel macOS can resolve the
+runtime extra but cannot install that test group. Linux, Windows, Intel
+macOS and other Python versions still need consumer execution tests.
 
 ## Candidate and scope
 
@@ -51,8 +81,7 @@ environments. An offline resolver accepted `chunkprocessing==0.1.0` from
 a core-only feed. The wheel declares optional extras for TIFF, Zarr and
 HDF5, each pinned to 0.1.0. Requesting the extras individually and
 together failed against the core-only feed and resolved against the
-complete feed. Advertise the plain install initially. The later storage
-launch needs the matching 0.1.0 versions for these extras to resolve.
+complete feed. The public release now includes all matching 0.1.0 wheels.
 
 Two fresh consumer environments used qim3d's frozen test dependencies,
 including NumPy 2.5.5, SciPy 1.18.1, h5py 3.16.0, tifffile 2026.11.26

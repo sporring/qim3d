@@ -40,7 +40,24 @@ uv add qim3d
 pixi add --pypi qim3d
 ```
 
-Note that some features require you to install extra dependencies — you can use `qim3d[all]` to install all features. For more detailed instructions and troubleshooting, please refer to the [documentation](https://docs.qim.dk/qim3d/user_guide/installation/).
+See the [installation guide](https://docs.qim.dk/qim3d/user_guide/installation/) for more options and troubleshooting.
+Use `qim3d[all]` for the optional deep-learning dependencies.
+
+### Optional ChunkProcessing backend
+
+The experimental
+[ChunkProcessing](https://pypi.org/project/chunkprocessing/) backend is a
+separate opt-in. From this checkout, choose one of the following.
+
+```sh
+python -m pip install ".[chunkprocessing]"      # Numerics and FFT
+python -m pip install ".[chunkprocessing-all]"  # Also TIFF, Zarr and HDF5
+```
+
+The precompiled wheels require no Rust toolchain. Existing scripts use
+eligible operations automatically. Set `QIM3D_BACKEND=original` to bypass
+the backend. See the [package guide](docs/CHUNKPROCESSING_WHEEL.md) for
+supported platforms, testing and source development.
 
 `qim3d` follows the [SPEC-0](https://scientific-python.org/specs/spec-0000/) recommendation for supported Python versions, currently: Python 3.12 – 3.14.
 

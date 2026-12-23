@@ -180,10 +180,9 @@ acceptance criteria for future builds.
    validation for dense and positive-stride sampling without repacking.
 4. Continue allowing ABI instrumentation in development builds for pointer,
    workspace and call-count checks. Production numerical calls on revision
-   1 require no private methods. Verify the other platform builds and the
-   published core install before adding a qim3d extra. Keep the optional
-   format extras out of the initial install instructions until their
-   matching 0.1.0 packages are available.
+   1 require no private methods. The [public 0.1.0 packages](CHUNKPROCESSING_ACCEPTANCE.md)
+   now cover the numerical backend and all three optional formats.
+   Repeat the consumer checks on the remaining platforms.
 
 ### Existing buffer requirements
 

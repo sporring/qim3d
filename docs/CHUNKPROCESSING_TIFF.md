@@ -136,6 +136,6 @@ For uncompressed volumes, investigate one contiguous read across adjacent
 strips or pages and a batched interface that avoids per-page Python calls.
 For directory writes, measure staging and hard-link overhead separately
 from encoding. Keep exclusive creation and cleanup on failure. Expose a
-public buffer eligibility check and matched library loader if the binding
-is published. The experimental adapter currently uses the pinned binding's
+public buffer eligibility check and matched library loader in a future
+release. The experimental adapter currently uses the pinned binding's
 private validation and library helpers.

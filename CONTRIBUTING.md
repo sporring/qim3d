@@ -16,6 +16,11 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 You may find it helpful to read their [getting started guide](https://docs.astral.sh/uv/getting-started/) if you are not familiar with `uv`.
 
+For the optional Rust backend, use `uv sync --locked --extra chunkprocessing`
+or `uv sync --locked --extra chunkprocessing-all` to include I/O. Pass the
+same extra to `uv run` commands. See the [package guide](docs/CHUNKPROCESSING_WHEEL.md)
+for native tests and how to select a matching source build explicitly.
+
 ### Task runner: `just`
 
 For ease of development, this project uses the popular [`just`](https://just.systems/) task runner, which is configured via the [`justfile`](/justfile) in the root of the repository.

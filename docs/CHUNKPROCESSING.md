@@ -1,6 +1,7 @@
 # Experimental filter backend contract
 
-The current numerical integration uses [Python API revision 1](CHUNKPROCESSING_WHEEL.md).
+Start with the [PyPI installation and test instructions](CHUNKPROCESSING_WHEEL.md).
+The current numerical integration uses Python API revision 1.
 Call `backend = chunkprocessing.open_backend(path)`. For the earlier
 signatures below, read `operation(lib, src, ...)` as
 `backend.operation(src, ...)`, including plans and workspace queries.
@@ -714,13 +715,13 @@ default. Set `QIM3D_BACKEND=original` for the control or
 
 ## Packaging
 
-Keep qim3d MIT. The numerical wheel is optional and installed separately.
-The [candidate report](CHUNKPROCESSING_WHEEL.md) records installation,
-benchmarks, rollback, outstanding platform tests and the proposed extra.
+qim3d remains MIT. The optional `chunkprocessing` and `chunkprocessing-all`
+extras install separate MPL-2.0 wheels. The [package guide](CHUNKPROCESSING_WHEEL.md)
+records installation, benchmarks, rollback and outstanding platform tests.
 No native binaries or upstream implementation ship with qim3d.
 
 Follow ChunkProcessing's release checklist in its README and
-docs/REVIEW.md. Before distribution confirm the proposed MPL-2.0 coverage,
+docs/REVIEW.md. Before redistributing binaries confirm the MPL-2.0 coverage,
 contributor rights, matching source availability and license information
 for each binary, including covered changes. Preserve qim3d's MIT notice
 and upstream notices (including Gorpho/pygorpho attribution for morphology

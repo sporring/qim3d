@@ -47,7 +47,7 @@ Creating a `conda` environment is not required but recommended.
         ```
 Once you have `conda` installed, open your terminal and create a new enviroment:
 
-    conda create -n qim3d python=3.11
+    conda create -n qim3d python=3.12
 
 After the environment is created, activate it by running:
 
@@ -82,7 +82,27 @@ You can install optional dependencies for specific features:
 | Deep-learning / model training | `torch`, `torchvision`, `torchinfo`, `monai` | `pip install qim3d[deep-learning]` |
 
 !!! note
-    If you try to run a script that requires an optional dependency and it is not installed, `qim3d` will show an `ImportError` with instructions on how to install the missing dependency.
+    If a deep-learning dependency is missing, `qim3d` will show an `ImportError` with installation instructions.
+
+### Optional ChunkProcessing backend
+
+From the root of this qim3d checkout, choose one command to install
+qim3d with the precompiled [ChunkProcessing 0.1.0 wheels](https://pypi.org/project/chunkprocessing/0.1.0/).
+
+```sh
+python -m pip install ".[chunkprocessing]"      # Numerical operations and FFT
+python -m pip install ".[chunkprocessing-all]"  # Also TIFF, Zarr and HDF5
+```
+
+To add selected formats to an existing installation of this branch, use
+for example `python -m pip install "chunkprocessing[tiff,zarr]==0.1.0"`.
+The wheels support macOS 11+ on Apple Silicon and Intel, Windows x64 and
+Linux x64 with glibc 2.35+. They are separate from `qim3d[all]`.
+
+The default `QIM3D_BACKEND=auto` uses compatible native operations
+and keeps existing implementations available for fallback. Set
+`QIM3D_BACKEND=original` to disable native dispatch. No changes to Python
+calls, library paths or compiler setup are needed.
 
 !!! note "Installing qim3d And CIL In The Same Environment"
 

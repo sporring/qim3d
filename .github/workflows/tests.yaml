@@ -37,3 +37,15 @@ jobs:
 
       - name: Run tests
         run: just test -v
+
+      - name: Test released ChunkProcessing wheels
+        env:
+          QIM3D_TEST_NATIVE: "1"
+          QIM3D_TEST_WHEEL: "1"
+          QIM3D_TEST_TIFF: "1"
+          QIM3D_TEST_HDF5: "1"
+          QIM3D_TEST_ZARR: "1"
+        run: >-
+          uv run --locked --no-default-groups --group test --extra chunkprocessing-all
+          python -m pytest tests/test_chunkprocessing_wheel.py tests/filters
+          tests/io tests/processing/test_translation.py
