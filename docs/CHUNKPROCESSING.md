@@ -2,7 +2,7 @@
 
 ## Development contract for the next release
 
-Target ChunkProcessing `9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e`
+Target ChunkProcessing `ffe7c84db4302c331ff77c1953d0a59586cd4ee1`
 on `version-0.1.1`. Both the old release and the
 development module still report 0.1.0 and API revision 1. Until upstream
 increments the revision, require the public `PackedMask` type at import
@@ -24,6 +24,34 @@ shape before writing. Decline unsupported calls before dispatch. Consumers
 can retain the result for packed logic and counting. Unpack only at an
 explicit boundary. Directional packed morphology differs from qim3d's
 footprints and stays outside existing filters.
+
+### Packed two-level validation
+
+Use the private `_chunkprocessing.has_at_most_two_values(a)` in
+`segmentation.watershed` and `processing.local_thickness`. Both accept
+arbitrary pairs of intensities as binary, including two nonzero values.
+Preserve the input to the downstream algorithm, the watershed error on
+three values, and the Otsu branch in local thickness. Boolean arrays pass
+without a scan. Keep the NumPy unique-value check for other layouts and
+types, empty arrays, original mode and unavailable automatic dispatch.
+
+For plain dense native UInt16 images and volumes use one packed buffer.
+Write `a > min(a)`, count, overwrite with `a > max(a) - 1` and count
+again. The second set is a subset of the first for nonconstant inputs.
+Equal counts exclude every value strictly between the extrema. Constant
+and consecutive extrema need no predicates. This global reduction can
+borrow a flat view, using exactly `8 * ceil(a.size / 64)` payload bytes.
+No dense mask, unpacking, sorting or image copy. In auto mode retain
+NumPy below 8192 samples to avoid call overhead. Require mode exercises
+the eligible path at all sizes. Select a single backend before starting.
+Propagate native errors and reject unexpected destinations without retry.
+
+Check read-only inputs, extrema and ties, partial words, storage reuse,
+third values at the tail, unsupported views, backend selection, and both
+consumers against their original results. Check that callers reusing
+packed morphology buffers cannot bypass tail validation between calls.
+
+### Other development interfaces
 
 Rust owns `View`, `ViewMut`, `PlaneView`, `Histogram`, convolution planning
 and SIMD selection. The Python whole-array correlation contract remains

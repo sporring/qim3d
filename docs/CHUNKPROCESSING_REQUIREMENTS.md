@@ -2,13 +2,21 @@
 
 **For the ChunkProcessing development thread · 26 December 2026**
 
-At `9ed4677`, please assign the packed-mask development wheel a distinct
+At `ffe7c84`, please assign the packed-mask development wheel a distinct
 version and increment the public API revision before release. It still
 shares both identifiers with 0.1.0 despite requiring additional native
 exports. qim3d currently checks for the public `PackedMask` type once per
 selection as a temporary distinction. Keep strict thresholding into NumPy
 bool alongside the explicit packed producers. Confirm that the old wheel
 and an incomplete native export set are rejected before writes.
+
+The [packed binary check](CHUNKPROCESSING_RESULTS.md#packed-binary-validation)
+uses existing operations. A future low-priority `has_at_most_two_values(src) -> bool`
+could eliminate the remaining mask and memory passes. Start with borrowed,
+read-only, dense UInt16 YX and ZYX inputs. Accept any two values, including
+nonzero pairs, and stop on the third distinct value. Require constant
+workspace, no retained pointers and exact agreement with `np.unique` on
+constants, extrema, alternating pairs and a third value at the last pixel.
 
 Use the [active Section 1 handover](CHUNKPROCESSING_REMAINING.md) for
 the current status. The initial inventory tested

@@ -269,9 +269,46 @@ def threshold_packed(a, level, *, out=None):
         or np.shares_memory(a, out.words)
     ):
         return _unsupported(mode, "threshold_packed")
+    return _threshold_packed_into(binding, a, level, out)
+
+
+def _threshold_packed_into(binding, a, level, out):
     if binding.threshold_packed_into(a, level, out) is not out:
         raise RuntimeError("ChunkProcessing returned an unexpected destination")
     return out
+
+
+def has_at_most_two_values(a):
+    """Validate a binary input without assuming that either level is zero."""
+    if type(a) is np.ndarray and a.dtype == np.bool_:
+        return True
+
+    mode = backend()
+    if (
+        mode != "original"
+        and _dense(a)
+        and a.dtype == np.uint16
+        and a.ndim in (2, 3)
+        and a.size
+        and (mode == "require" or a.size >= 8192)
+    ):
+        binding = _binding(mode, "binary validation")
+        if binding is not None:
+            low, high = int(a.min()), int(a.max())
+            if high - low <= 1:
+                return True
+
+            # Only the global count matters. Borrow one row, padding once.
+            pixels = a.reshape(-1)
+            mask = binding.PackedMask.empty(pixels.shape)
+            _threshold_packed_into(binding, pixels, low, mask)
+            above_low = binding.packed_count(mask)
+            # The maximum set is contained in the first set. Equal counts
+            # exclude every intermediate intensity, even a single voxel.
+            _threshold_packed_into(binding, pixels, high - 1, mask)
+            return above_low == binding.packed_count(mask)
+
+    return np.unique(a).size <= 2
 
 
 def _output_dtype(a, out):

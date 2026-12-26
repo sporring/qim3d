@@ -87,8 +87,10 @@ def local_thickness(
     """
     import localthickness as lt
 
+    from qim3d.filters import _chunkprocessing
+
     # Check if input is binary
-    if np.unique(image).size > 2:
+    if not _chunkprocessing.has_at_most_two_values(image):
         # If not, binarize it using Otsu's method, log the threshold and compute the local thickness
         threshold = qim3d.operations.threshold(image, method="otsu")
         _logger.warning(

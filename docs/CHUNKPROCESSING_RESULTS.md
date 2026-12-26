@@ -1,5 +1,40 @@
 # ChunkProcessing experiment
 
+## Packed binary validation
+
+The [binary input check](CHUNKPROCESSING.md#packed-two-level-validation)
+in watershed and local thickness can reuse one packed mask for both
+counts. These timings cover validation alone. Distance transforms,
+segmentation, Otsu estimation and thickness computation are excluded.
+
+| UInt16 shape | Original ms | Packed ms | Speedup | Original peak bytes | Packed peak bytes |
+|---|---:|---:|---:|---:|---:|
+| 32 × 128 | 0.0148 | 0.0219 | 0.67× | 11,277 | 1,760 |
+| 64 × 128 | 0.0263 | 0.0231 | 1.14× | 19,469 | 2,224 |
+| 32 × 64 × 64 | 0.3522 | 0.0436 | 8.08× | 265,229 | 17,568 |
+| 31 × 65 × 97 | 0.5345 | 0.0574 | 9.31× | 393,995 | 25,616 |
+| 64 × 96 × 128 | 2.1207 | 0.1850 | 11.46× | 1,575,949 | 99,488 |
+| 128 × 256 × 256 | 22.8544 | 1.7516 | 13.05× | 16,780,301 | 1,049,760 |
+
+Measured the [driver](../scripts/benchmark_packed_validation.py) on Apple
+M1, Python 3.12.16 and NumPy 2.5.5 with ChunkProcessing `ffe7c84`, release
+build, one worker. Run from the qim3d root with
+`python -m scripts.run_chunkprocessing -- -m scripts.benchmark_packed_validation`.
+The driver alternates original and required modes, excludes two warm-ups
+and takes the median of 11 calls. Allocation peaks use a separate
+`tracemalloc` run, excluding the input and native stack. Timing varied
+with concurrent work. The table uses random zero and 65535 levels.
+Replacing the last voxel with 45 also produced the correct rejection
+at every size. Automatic dispatch keeps NumPy below 8192 samples based on
+the small-image crossover. Other processors remain unverified.
+
+Feature preparation needs a dense result for mesh conversion. In a separate
+64 × 96 × 128 UInt16 trial, direct Boolean threshold and in-place ROI
+intersection took 0.053 ms, compared with 0.270 ms for packed threshold,
+packing the Boolean ROI, packed AND and unpacking. These are isolated
+predicate timings. Leave ordinary Boolean outputs dense and retain the
+existing feature path.
+
 ## Gaussian propagation
 
 **ChunkProcessing now chooses the smoothing kernel.** Verified the

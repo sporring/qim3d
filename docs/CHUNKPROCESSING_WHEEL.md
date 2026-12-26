@@ -2,7 +2,7 @@
 
 ## Development installation
 
-The current target is [ChunkProcessing `9ed4677`](https://github.com/sporring/ChunkProcessing/tree/9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e)
+The current target is [ChunkProcessing `ffe7c84`](https://github.com/sporring/ChunkProcessing/tree/ffe7c84db4302c331ff77c1953d0a59586cd4ee1)
 on `version-0.1.1`. Its numerical binding still advertises 0.1.0 and API
 revision 1. The released wheel with the same version lacks `PackedMask`.
 The previous PyPI extras are removed until a distinct compatible release
@@ -20,7 +20,7 @@ beside ChunkProcessing. The manual Tests workflow pins these same sources.
 uv run --locked --no-default-groups python -m scripts.run_chunkprocessing -- my_script.py
 
 # Include native dispatch checks and all three storage libraries.
-uv run --locked --no-default-groups --group test python -m scripts.run_chunkprocessing --storage -- -m pytest tests/filters tests/morphology tests/io tests/operations tests/processing/test_translation.py tests/processing/test_chunkprocessing_analysis.py tests/processing/test_structure_tensor.py
+uv run --locked --no-default-groups --group test python -m scripts.run_chunkprocessing --storage -- -m pytest tests/filters tests/morphology tests/io tests/operations tests/processing/test_translation.py tests/processing/test_chunkprocessing_analysis.py tests/processing/test_structure_tensor.py tests/processing/test_local_thickness.py tests/segmentation/test_segmentation.py
 ```
 
 The [runner](../scripts/run_chunkprocessing.py) uses the current checkout,
@@ -49,6 +49,24 @@ python -m pip install --no-index --no-deps "$feed"/chunkprocessing*.whl
 QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1 QIM3D_TEST_TIFF=1 QIM3D_TEST_ZARR=1 QIM3D_TEST_HDF5=1 \
     python -m pytest tests --ignore=tests/utils/test_server.py --ignore=tests/utils/test_doi.py
 ```
+
+### Packed binary source verification
+
+The `ffe7c84` source build using the runner above passed 534 tests,
+including all storage adapters, watershed and local thickness. With the
+two consumer suites added, the automatic numerical selection passed 408
+tests. The required selection with the two consumer suites and development
+binding tests passed 279. These selections overlap and include deliberate
+fallback checks. Without ChunkProcessing, 11 focused tests passed and 15
+native-only checks skipped.
+
+The broader offline source run passed 733 tests with 13 installed-wheel
+checks skipped. It excluded the server and DOI test modules as above.
+
+On macOS arm64, 750 randomized UInt16 checks matched `np.unique` and
+four complete 2D and 3D local thickness results matched the original
+backend exactly. See the [validation measurements](CHUNKPROCESSING_RESULTS.md#packed-binary-validation).
+The following installed-wheel results refer to the earlier revision.
 
 ### Developer verification on 26 December 2026
 

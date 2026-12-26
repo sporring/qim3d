@@ -45,7 +45,7 @@ Use `qim3d[all]` for the optional deep-learning dependencies.
 
 ### Optional ChunkProcessing backend
 
-This branch targets the [ChunkProcessing development source](https://github.com/sporring/ChunkProcessing/tree/9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e).
+This branch targets the [ChunkProcessing development source](https://github.com/sporring/ChunkProcessing/tree/ffe7c84db4302c331ff77c1953d0a59586cd4ee1).
 With a matching checkout in `../ChunkProcessing` and stable Rust installed,
 run an existing script from the qim3d root using
 

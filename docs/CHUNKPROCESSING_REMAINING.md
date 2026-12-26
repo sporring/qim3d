@@ -26,8 +26,12 @@ asset would remove this dependency.
 
 ## Whole-array integration
 
-The [development verification](CHUNKPROCESSING_WHEEL.md#developer-verification-on-26-december-2026)
-uses ChunkProcessing `9ed4677`. The current adapter requires the matching
+At `ffe7c84`, watershed and local thickness use
+[packed validation](CHUNKPROCESSING_RESULTS.md#packed-binary-validation)
+for eligible UInt16 inputs. Keep the current morphology routes until a
+packed kernel supports qim3d footprints, origins and boundary rules.
+The [earlier wheel verification](CHUNKPROCESSING_WHEEL.md#developer-verification-on-26-december-2026)
+used ChunkProcessing `9ed4677`. The current adapter requires the matching
 public API and native exports. The older compatibility paths described in
 the historical results below have been retired.
 

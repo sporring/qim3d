@@ -86,7 +86,7 @@ You can install optional dependencies for specific features:
 
 ### Optional ChunkProcessing backend
 
-This branch uses the development build of [ChunkProcessing](https://github.com/sporring/ChunkProcessing/tree/9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e).
+This branch uses the development build of [ChunkProcessing](https://github.com/sporring/ChunkProcessing/tree/ffe7c84db4302c331ff77c1953d0a59586cd4ee1).
 The published 0.1.0 numerical package lacks packed-mask support.
 With the two repositories side by side, stable Rust and the dependencies
 of this qim3d checkout installed, run from the qim3d root.

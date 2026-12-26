@@ -48,11 +48,9 @@ def watershed(
     import skimage
 
     from qim3d import _spatial
+    from qim3d.filters import _chunkprocessing
 
-    if (
-        not (type(binary_volume) is np.ndarray and binary_volume.dtype == bool)
-        and len(np.unique(binary_volume)) > 2
-    ):
+    if not _chunkprocessing.has_at_most_two_values(binary_volume):
         raise ValueError(
             "binary_volume has to be binary volume - it must contain max 2 unique values."
         )

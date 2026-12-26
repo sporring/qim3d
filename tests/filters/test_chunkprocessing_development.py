@@ -106,3 +106,141 @@ def test_correlation_orientation(native_selection):
     out = np.empty_like(a)
     assert backend.correlate_into(a, weights, out) is out
     np.testing.assert_array_equal(out, expected, strict=True)
+
+
+def test_binary_validation_host_paths(monkeypatch):
+    a = np.arange(128 * 129, dtype="u2").reshape(128, 129)
+    monkeypatch.setattr(cp, "_load", lambda path: pytest.fail("unexpected probe"))
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    assert not cp.has_at_most_two_values(a)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    for src in (a[:2], a.T, a[:, ::-1], a.astype(">u2"), a.astype("f4")):
+        assert not cp.has_at_most_two_values(src)
+    assert cp.has_at_most_two_values(a[:0])
+    assert cp.has_at_most_two_values(a > 0)
+
+    monkeypatch.setattr(cp, "_load", lambda path: (None, None))
+    assert not cp.has_at_most_two_values(a)
+    monkeypatch.setenv("QIM3D_BACKEND", "require")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        cp.has_at_most_two_values(a)
+
+
+@pytest.mark.parametrize("shape", [(1, 63), (2, 32), (1, 1, 65), (3, 5, 1025)])
+def test_binary_validation_reuses_one_mask(native_selection, shape):
+    _, backend = native_selection
+    lib = backend._lib
+    a = np.full(shape, 65535, dtype="u2")
+    a.flat[0] = 7
+    a.flags.writeable = False
+    with (
+        patch.object(np, "unique", side_effect=AssertionError("sorted input")),
+        patch.object(np, "empty", wraps=np.empty) as allocate,
+        patch.object(
+            lib, "cp_v1_threshold_packed_u16", wraps=lib.cp_v1_threshold_packed_u16
+        ) as threshold,
+        patch.object(lib, "cp_v1_packed_count", wraps=lib.cp_v1_packed_count) as count,
+    ):
+        assert cp.has_at_most_two_values(a)
+        allocate.assert_called_once_with(((a.size + 63) // 64,), np.uint64)
+        assert count.call_count == threshold.call_count == 2
+        words = threshold.call_args_list[0].args[-2]
+        for call, level in zip(threshold.call_args_list, (7, 65534), strict=True):
+            assert call.args == (
+                a.ctypes.data,
+                a.size,
+                level,
+                0,
+                a.size,
+                words,
+                (a.size + 63) // 64,
+            )
+    assert a.flat[0] == 7 and (a.ravel()[1:] == 65535).all()
+    three = a.copy()
+    three.flat[-1] = 8
+    assert not cp.has_at_most_two_values(three)
+    for value in (0, 65535):
+        assert cp.has_at_most_two_values(np.full(shape, value, dtype="u2"))
+    assert cp.has_at_most_two_values(three % 2)
+
+
+def test_packed_validation_failure_is_final(native_selection, monkeypatch):
+    _, backend = native_selection
+    a = np.arange(8192, dtype="u2").reshape(64, 128)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with (
+        patch.object(
+            backend._lib, "cp_v1_packed_count", side_effect=RuntimeError("count failed")
+        ) as count,
+        pytest.raises(RuntimeError, match="count failed"),
+    ):
+        cp.has_at_most_two_values(a)
+    count.assert_called_once()
+
+
+def test_packed_watershed(native_selection, monkeypatch):
+    from qim3d import segmentation
+
+    _, backend = native_selection
+    a = np.zeros((8, 16, 65), "u2")
+    a[2:5, 2:6, 62:] = 3
+    monkeypatch.setenv("QIM3D_BACKEND", "original")
+    expected, n = segmentation.watershed(a, 1)
+    monkeypatch.setenv("QIM3D_BACKEND", "auto")
+    with patch.object(
+        backend._lib, "cp_v1_packed_count", wraps=backend._lib.cp_v1_packed_count
+    ) as count:
+        labels, actual = segmentation.watershed(a, 1)
+        assert count.call_count == 2
+        np.testing.assert_array_equal(labels, expected, strict=True)
+        assert actual == n
+        a.flat[-1] = 2
+        with pytest.raises(ValueError, match="max 2 unique values"):
+            segmentation.watershed(a, 1)
+        assert count.call_count == 4
+
+
+def test_packed_local_thickness(native_selection):
+    from qim3d import processing
+
+    _, backend = native_selection
+    a = np.full((32, 65), 17, dtype="u2")
+    a[5:20, 10:25] = 99
+    with (
+        patch(
+            "localthickness.local_thickness", side_effect=lambda image, **kwargs: image
+        ),
+        patch("qim3d.operations.threshold", return_value=17) as otsu,
+        patch.object(
+            backend._lib, "cp_v1_packed_count", wraps=backend._lib.cp_v1_packed_count
+        ) as count,
+    ):
+        assert processing.local_thickness(a) is a
+        otsu.assert_not_called()
+        a.flat[-1] = 18
+        np.testing.assert_array_equal(
+            processing.local_thickness(a), a > 17, strict=True
+        )
+        otsu.assert_called_once_with(a, method="otsu")
+        assert count.call_count == 4
+
+
+def test_packed_morphology_revalidates_borrowed_tail(native_selection):
+    _, backend = native_selection
+    a = np.zeros((3, 3, 65), dtype="u2")
+    a[1, 1, 64] = 2
+    src = cp.threshold_packed(a, 1)
+    out = backend.PackedMask.empty(a.shape)
+    work = backend.PackedMask.empty(a.shape)
+    assert backend.packed_zonohedral_into(src, "dilate", 1, out, scratch=work) is out
+    expected = np.zeros_like(a, bool)
+    expected[:2, 1:, 63:] = True
+    np.testing.assert_array_equal(
+        backend.unpack_mask_into(out, np.empty_like(expected)), expected
+    )
+    src.words[-1, -1, -1] = 2
+    out.words.fill(123)
+    work.words.fill(456)
+    with pytest.raises(ValueError):
+        backend.packed_zonohedral_into(src, "dilate", 1, out, scratch=work)
+    assert (out.words == 123).all() and (work.words == 456).all()

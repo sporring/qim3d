@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: sporring/ChunkProcessing
-          ref: 9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e
+          ref: ffe7c84db4302c331ff77c1953d0a59586cd4ee1
           path: build/ChunkProcessing
           persist-credentials: false
 
@@ -63,4 +63,5 @@ jobs:
           python -m scripts.run_chunkprocessing --storage --source build/ChunkProcessing
           -- -m pytest tests/filters tests/morphology tests/io tests/operations
           tests/processing/test_translation.py tests/processing/test_chunkprocessing_analysis.py
-          tests/processing/test_structure_tensor.py
+          tests/processing/test_structure_tensor.py tests/processing/test_local_thickness.py
+          tests/segmentation/test_segmentation.py
