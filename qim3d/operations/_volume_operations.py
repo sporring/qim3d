@@ -282,9 +282,7 @@ def shear3d(
     coords[1] += y_shear_z[z]
     coords[0] = z + z_shear_x[x]
     coords[0] += z_shear_y[y]
-    return _spatial.map_coordinates(
-        volume, coords, order=order, mode="nearest", owned=True
-    )
+    return _spatial.map_coordinates(volume, coords, order=order, mode="nearest")
 
 
 def curve_warp(
@@ -369,7 +367,7 @@ def curve_warp(
     coords = np.empty((3, n, h, w), np.float64)
     coords[0], coords[1], coords[2] = z, y_new, x_new
     warped_volume = _spatial.map_coordinates(
-        volume, coords, order=order, mode="nearest", owned=True
+        volume, coords, order=order, mode="nearest"
     )
 
     return warped_volume
@@ -566,7 +564,7 @@ def center_twist(
 
     # Interpolate at new coordinates
     swirled_volume = _spatial.map_coordinates(
-        volume, coords, order=order, mode="nearest", owned=True
+        volume, coords, order=order, mode="nearest"
     )
 
     return swirled_volume

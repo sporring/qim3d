@@ -59,8 +59,6 @@ def compare(lib, shape):
 
 
 if __name__ == "__main__":
-    adapter, lib = selected_abi()
-    if lib is None or not hasattr(adapter, "fft_plan"):
-        raise RuntimeError("Set up the matching FFT adapter and shared library first")
+    _, lib = selected_abi()
     for shape in SHAPES:
         compare(lib, shape)

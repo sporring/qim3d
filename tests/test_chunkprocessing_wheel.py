@@ -28,19 +28,16 @@ def package(monkeypatch):
     )
     assert "CHUNKPROCESSING_LIB" not in os.environ
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    backend._legacy_load.cache_clear()
-    yield cp
-    backend._legacy_load.cache_clear()
+    assert cp.API_REVISION == 1
+    assert cp.PackedMask is cp.open_backend().PackedMask
+    return cp
 
 
 def test_bundled_dispatch(package, monkeypatch):
     adapter, lib = backend._load(None)
-    if hasattr(package, "API_REVISION"):
-        assert adapter is package
-        assert lib is package.open_backend()
-        lib = lib._lib  # Instrument the actual ABI entry point.
-    else:
-        assert adapter is package._native
+    assert adapter is package
+    assert lib is package.open_backend()
+    lib = lib._lib  # Instrument the actual ABI entry point.
     assert Path(lib._name).parent == Path(package.__file__).resolve().parent
     src = np.arange(105, dtype="u2").reshape(3, 5, 7)
     src.flags.writeable = False
@@ -81,7 +78,7 @@ def test_bad_override_after_discovery(package, monkeypatch, tmp_path):
         assert (dst == 65535).all()
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(filters.maximum(src, 3), expected, strict=True)
-    monkeypatch.setenv("CHUNKPROCESSING_LIB", getattr(bundle, "_lib", bundle)._name)
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", bundle._lib._name)
     monkeypatch.setenv("QIM3D_BACKEND", "require")
     np.testing.assert_array_equal(filters.maximum(src, 3), expected, strict=True)
 
@@ -89,11 +86,9 @@ def test_bad_override_after_discovery(package, monkeypatch, tmp_path):
 def test_missing_bundle(package, monkeypatch):
     src = np.arange(105, dtype="u2").reshape(3, 5, 7)
     dst = np.full_like(src, 65535)
-    if hasattr(package, "API_REVISION"):
-        name, error = "open_backend", package.BackendUnavailableError
-    else:
-        name, error = "_library", RuntimeError
-    with patch.object(package, name, side_effect=error("missing")):
+    with patch.object(
+        package, "open_backend", side_effect=package.BackendUnavailableError("missing")
+    ):
         with pytest.raises(RuntimeError, match="unavailable"):
             filters.maximum(src, 3, output=dst)
         assert (dst == 65535).all()
@@ -129,13 +124,8 @@ def test_bad_exports_before_write(package, monkeypatch, tmp_path, abi):
 
 
 def test_incompatible_package(package, monkeypatch):
-    if hasattr(package, "API_REVISION"):
-        monkeypatch.setattr(package, "API_REVISION", 2)
-        with patch.object(package, "open_backend", side_effect=AssertionError):
-            assert backend._load(None) == (None, None)
-        return
-    monkeypatch.setattr(package, "__version__", "1.0.0")
-    with patch.object(package, "_library", side_effect=AssertionError):
+    monkeypatch.setattr(package, "API_REVISION", 2)
+    with patch.object(package, "open_backend", side_effect=AssertionError):
         assert backend._load(None) == (None, None)
 
 
@@ -143,18 +133,12 @@ def test_previously_cached_external_library(package, tmp_path):
     # A previous direct call to the package may have cached an override.
     with patch.object(package, "_library") as loader:
         loader.return_value._name = str(tmp_path / "external")
-        if hasattr(package, "API_REVISION"):
-            assert backend._load(None) == (package, package.open_backend())
-            loader.assert_not_called()
-        else:
-            assert backend._load(None) == (None, None)
+        assert backend._load(None) == (package, package.open_backend())
+        loader.assert_not_called()
 
 
 @pytest.fixture
 def api(package):
-    if not hasattr(package, "API_REVISION"):
-        pytest.skip("pre-revision wheel")
-    assert package.API_REVISION == 1
     return package
 
 

@@ -93,7 +93,7 @@ def measure(shape, original, cp, lib, noop):
         expected = original(a, 3)
         np.testing.assert_array_equal(filters.maximum(a, 3), expected, strict=True)
         for call in (
-            lambda: cp.maximum_into(lib, a, dst),
+            lambda: cp.maximum_into(a, dst),
             lambda: filters.maximum(a, 3, output=dst),
         ):
             dst.fill(0)
@@ -109,7 +109,7 @@ def measure(shape, original, cp, lib, noop):
     real = [
         ("original", lambda: original(a, 3), 1),
         ("batch", lambda: filters.maximum(a, 3), 1),
-        ("adapter_out", lambda: cp.maximum_into(lib, a, dst), 1),
+        ("adapter_out", lambda: cp.maximum_into(a, dst), 1),
         ("batch_out", lambda: filters.maximum(a, 3, output=dst), 1),
     ]
     times = sample(real)
@@ -120,7 +120,7 @@ def measure(shape, original, cp, lib, noop):
     with patch.object(lib, VOLUME, noop) as raw:
         controls = [
             ("ctypes_noop", lambda: raw(*args), 2000),
-            ("adapter_noop", lambda: cp.maximum_into(lib, a, dst), 1000),
+            ("adapter_noop", lambda: cp.maximum_into(a, dst), 1000),
             ("qim3d_noop", lambda: filters.maximum(a, 3, output=dst), 1000),
         ]
         times.update(sample(controls))

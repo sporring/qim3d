@@ -86,23 +86,20 @@ You can install optional dependencies for specific features:
 
 ### Optional ChunkProcessing backend
 
-From the root of this qim3d checkout, choose one command to install
-qim3d with the precompiled [ChunkProcessing 0.1.0 wheels](https://pypi.org/project/chunkprocessing/0.1.0/).
+This branch uses the development build of [ChunkProcessing](https://github.com/sporring/ChunkProcessing/tree/9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e).
+The published 0.1.0 numerical package lacks packed-mask support.
+With the two repositories side by side, stable Rust and the dependencies
+of this qim3d checkout installed, run from the qim3d root.
 
 ```sh
-python -m pip install ".[chunkprocessing]"      # Numerical operations and FFT
-python -m pip install ".[chunkprocessing-all]"  # Also TIFF, Zarr and HDF5
+python -m scripts.run_chunkprocessing -- my_script.py
 ```
 
-To add selected formats to an existing installation of this branch, use
-for example `python -m pip install "chunkprocessing[tiff,zarr]==0.1.0"`.
-The wheels support macOS 11+ on Apple Silicon and Intel, Windows x64 and
-Linux x64 with glibc 2.35+. They are separate from `qim3d[all]`.
-
-The default `QIM3D_BACKEND=auto` uses compatible native operations
-and keeps existing implementations available for fallback. Set
-`QIM3D_BACKEND=original` to disable native dispatch. No changes to Python
-calls, library paths or compiler setup are needed.
+Pass `--storage` before `--` to build TIFF, Zarr and HDF5 as well.
+TIFF requires the [matching geotiff-rust checkout](https://github.com/sporring/geotiff-rust/tree/39e1615f2f94d68b27ccc6f69615943907a38ee5)
+beside ChunkProcessing. The default `QIM3D_BACKEND=auto` keeps existing
+fallback policies. Use `original` to bypass discovery. The ordinary
+installation works without either external source tree.
 
 !!! note "Installing qim3d And CIL In The Same Environment"
 

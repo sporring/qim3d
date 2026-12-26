@@ -42,7 +42,7 @@ def test_default_prefers_native(volume, monkeypatch):
 
     calls = []
 
-    def maximum_into(lib, src, out):
+    def maximum_into(src, out):
         calls.append(src)
         return ndimage.maximum_filter(src, 3, output=out)
 
@@ -50,7 +50,7 @@ def test_default_prefers_native(volume, monkeypatch):
     monkeypatch.setattr(
         _chunkprocessing,
         "_load",
-        lambda path: (SimpleNamespace(maximum_into=maximum_into), object()),
+        lambda path: (None, SimpleNamespace(maximum_into=maximum_into)),
     )
     np.testing.assert_array_equal(
         filters.maximum(volume, 3), ndimage.maximum_filter(volume, 3)
@@ -85,14 +85,14 @@ def test_missing_library(volume, monkeypatch, tmp_path, caplog):
 def test_native_failure_is_final(volume, monkeypatch):
     from qim3d.filters import _chunkprocessing
 
-    def fail(lib, volume, output):
+    def fail(volume, output):
         output[0] = 123
         raise RuntimeError("partial write")
 
     monkeypatch.setattr(
         _chunkprocessing,
         "_load",
-        lambda path: (SimpleNamespace(maximum_into=fail), object()),
+        lambda path: (None, SimpleNamespace(maximum_into=fail)),
     )
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     out = np.zeros_like(volume)
@@ -228,13 +228,13 @@ def test_plane_only_adapter_declined(monkeypatch, volume):
     from qim3d.filters import _chunkprocessing
 
     legacy = SimpleNamespace(maximum=lambda *args, **kwargs: pytest.fail("plane loop"))
-    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
+    monkeypatch.setattr(_chunkprocessing, "_package", lambda development: legacy)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(
         filters.maximum(volume, 3), ndimage.maximum_filter(volume, 3)
     )
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="unavailable"):
         filters.maximum(volume, 3)
 
 
@@ -251,7 +251,7 @@ def test_float_promotion_and_special_values(monkeypatch):
         gaussian_zyx_into=fail,
         threshold_into=fail,
     )
-    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (adapter, object()))
+    monkeypatch.setattr(_chunkprocessing, "_package", lambda development: adapter)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     x = np.ones((1, 1, 3), dtype=np.float32)
     level = np.float64(1 - 2**-30)
@@ -271,12 +271,12 @@ def test_float_promotion_and_special_values(monkeypatch):
                 assert result.tobytes() == expected.tobytes()
                 with monkeypatch.context() as strict:
                     strict.setenv("QIM3D_BACKEND", "require")
-                    with pytest.raises(NotImplementedError):
+                    with pytest.raises(RuntimeError, match="unavailable"):
                         getattr(filters, name)(a, 3)
     monkeypatch.setenv("QIM3D_BACKEND", "require")
     with pytest.raises(NotImplementedError):
         filters.Threshold(level)(x)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="unavailable"):
         filters.gaussian(np.full((3, 5), np.finfo(np.float64).max), 1)
 
 
@@ -287,7 +287,7 @@ def test_integer64_legacy_binding(volume, monkeypatch, dtype):
 
     # Revision 2 predates the operation-specific 64-bit pixel support.
     older = SimpleNamespace(ARRAY_FILTER_REVISION=2, load_matched=None, label_into=None)
-    monkeypatch.setattr(cp, "_load", lambda path: (older, object()))
+    monkeypatch.setattr(cp, "_package", lambda development: older)
     a = volume.astype(dtype)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(filters.Threshold(42)(a), a > 42, strict=True)
@@ -300,7 +300,7 @@ def test_integer64_legacy_binding(volume, monkeypatch, dtype):
         np.testing.assert_array_equal(_spatial.label(src)[0], ndimage.label(src)[0])
     monkeypatch.setenv("QIM3D_BACKEND", "require")
     for fn in (filters.Threshold(42), filters.Maximum(3), _spatial.label):
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(RuntimeError, match="unavailable"):
             fn(a)
 
 
@@ -471,7 +471,7 @@ def test_auto_dense_and_subclass_fallback(volume, monkeypatch):
     # A matched older adapter would enumerate all offsets.
     legacy = SimpleNamespace(grey_plan=lambda *a, **k: pytest.fail("dense plan"))
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
-    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
+    monkeypatch.setattr(_chunkprocessing, "_package", lambda development: legacy)
 
     np.testing.assert_array_equal(
         filters.maximum(volume, 6), ndimage.maximum_filter(volume, 6)
@@ -488,9 +488,9 @@ def test_auto_dense_and_subclass_fallback(volume, monkeypatch):
 def test_legacy_adapter_fallback(monkeypatch, volume):
     from qim3d.filters import _chunkprocessing
 
-    # An older matched pair can still run the original reflected subset.
+    # A partial adapter must be declined before any calls.
     adapter = SimpleNamespace(gaussian_zyx_into=lambda *a, **k: pytest.fail("mode"))
-    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (adapter, object()))
+    monkeypatch.setattr(_chunkprocessing, "_package", lambda development: adapter)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(
         filters.gaussian(volume, 1, mode="wrap"),
@@ -500,7 +500,7 @@ def test_legacy_adapter_fallback(monkeypatch, volume):
         filters.median(volume, 2), ndimage.median_filter(volume, 2)
     )
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="unavailable"):
         filters.median(volume, 2)
 
 
@@ -568,7 +568,7 @@ def test_output_precision_and_single_derivative(monkeypatch):
     legacy = SimpleNamespace(
         gaussian_zyx_into=lambda *a, **k: pytest.fail("integer intermediate")
     )
-    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
+    monkeypatch.setattr(_chunkprocessing, "_package", lambda development: legacy)
     src = np.zeros((9, 9, 9), np.uint16)
     src[4, 4, 4] = 1
     dst = np.empty(src.shape, np.float32)
@@ -583,9 +583,9 @@ def test_output_precision_and_single_derivative(monkeypatch):
         filters.gaussian(a, 1, **options), ndimage.gaussian_filter(a, 1, **options)
     )
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="unavailable"):
         filters.gaussian(a, 1, **options)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="unavailable"):
         filters.gaussian(src, 1, output="float32")
 
 
@@ -597,14 +597,14 @@ def test_legacy_integer_sobel(monkeypatch, kind):
         pytest.fail("the older solver would wrap integer intermediates")
 
     adapter = SimpleNamespace(tensor_plan=unexpected, sobel_magnitude_into=unexpected)
-    monkeypatch.setattr(cp, "_load", lambda path: (adapter, object()))
+    monkeypatch.setattr(cp, "_package", lambda development: adapter)
     step = np.array([[0, 2**30 + 1]], dtype=kind)
     monkeypatch.setenv("QIM3D_BACKEND", "original")
     expected = filters.sobel(step)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(filters.sobel(step), expected, strict=True)
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="unavailable"):
         filters.sobel(step)
 
 
@@ -624,7 +624,7 @@ def test_auto_mixed_gaussian_legacy_fallback(monkeypatch, volume):
     legacy = SimpleNamespace(
         gaussian_zyx_into=lambda *a, **k: pytest.fail("legacy mixed kernel")
     )
-    monkeypatch.setattr(_chunkprocessing, "_load", lambda path: (legacy, object()))
+    monkeypatch.setattr(_chunkprocessing, "_package", lambda development: legacy)
     out = np.empty(volume.shape, dtype=np.float64)
     assert filters.gaussian(volume, 1, output=out) is out
     np.testing.assert_array_equal(
@@ -646,7 +646,7 @@ def test_prior_matched_binding(monkeypatch, volume):
         gaussian_derivative_into=unexpected,
         gaussian_zyx_into=unexpected,
     )
-    monkeypatch.setattr(cp, "_load", lambda path: (legacy, object()))
+    monkeypatch.setattr(cp, "_package", lambda development: legacy)
     for name, options in [
         ("maximum", dict(axes=(0, 2), mode=("nearest", "wrap"))),
         ("maximum", dict(output=np.float32)),
@@ -659,7 +659,7 @@ def test_prior_matched_binding(monkeypatch, volume):
         expected = getattr(ndimage, name + "_filter")(volume, 3, **options)
         np.testing.assert_array_equal(fn(volume, 3, **options), expected, strict=True)
         monkeypatch.setenv("QIM3D_BACKEND", "require")
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(RuntimeError, match="unavailable"):
             fn(volume, 3, **options)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     out = np.empty_like(volume, dtype=float)

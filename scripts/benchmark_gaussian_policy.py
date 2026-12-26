@@ -10,17 +10,15 @@ from qim3d import filters
 from scripts._chunkprocessing_probe import selected_abi
 
 
-def measure(adapter, lib, src, label, *, exceptional=False):
+def measure(adapter, src, label, *, exceptional=False):
     src.flags.writeable = False
     out = np.empty_like(src)
     routes = {
         "original": lambda: filters.gaussian(src, 1, output=out),
         "require": lambda: filters.gaussian(src, 1, output=out),
-        "binding-auto": lambda: adapter.gaussian_into(lib, src, 1, out, policy="auto"),
-        "standard": lambda: adapter.gaussian_into(lib, src, 1, out),
-        "propagate": lambda: adapter.gaussian_into(
-            lib, src, 1, out, policy="propagate"
-        ),
+        "binding-auto": lambda: adapter.gaussian_into(src, 1, out, policy="auto"),
+        "standard": lambda: adapter.gaussian_into(src, 1, out),
+        "propagate": lambda: adapter.gaussian_into(src, 1, out, policy="propagate"),
     }
     os.environ["QIM3D_BACKEND"] = "original"
     if exceptional:
@@ -28,7 +26,6 @@ def measure(adapter, lib, src, label, *, exceptional=False):
         del routes["standard"]
         expected = np.empty_like(src)
         adapter.gaussian_into(
-            lib,
             src,
             1,
             expected,
@@ -72,29 +69,25 @@ def measure(adapter, lib, src, label, *, exceptional=False):
 
 
 def main():
-    adapter, lib = selected_abi()
-    if not hasattr(adapter, "_needs_propagation"):
-        raise RuntimeError(
-            "A matched ChunkProcessing binding with automatic smoothing is required"
-        )
+    adapter, _ = selected_abi()
     print("dtype,input,route,first_ms,warm_ms,median_ms,speedup")
     rng = np.random.default_rng(16)
     for dtype in ("f4", "f8"):
         src = rng.random((64, 96, 128)).astype(dtype)
-        measure(adapter, lib, src, "positive")
-        measure(adapter, lib, src - 0.5, "mixed-sign")
+        measure(adapter, src, "positive")
+        measure(adapter, src - 0.5, "mixed-sign")
 
     # Match the three upstream Float64 dispatch fixtures.
     normal = np.random.default_rng(42).normal(size=(64, 96, 128))
-    measure(adapter, lib, normal, "normal")
+    measure(adapter, normal, "normal")
     single_nan = normal.copy()
     single_nan[32, 48, 64] = np.nan
-    measure(adapter, lib, single_nan, "one_nan", exceptional=True)
+    measure(adapter, single_nan, "one_nan", exceptional=True)
     extreme = normal.copy()
     extreme[32, 48, 64] = 0.0
     extreme[20:32, 30:42, 40:52] = np.finfo(np.float64).max
     extreme[32:44, 30:42, 40:52] = -np.finfo(np.float64).max
-    measure(adapter, lib, extreme, "extreme", exceptional=True)
+    measure(adapter, extreme, "extreme", exceptional=True)
 
 
 if __name__ == "__main__":

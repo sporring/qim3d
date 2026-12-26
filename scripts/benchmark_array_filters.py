@@ -16,7 +16,6 @@ import numpy as np
 from scipy import ndimage
 
 from qim3d import filters, morphology
-from qim3d.filters import _chunkprocessing
 from scripts._chunkprocessing_probe import selected_abi
 from scripts.benchmark_maximum_calls import sample
 
@@ -35,9 +34,7 @@ def main():
         morphology: runpy.run_path(args.original_morphology),
     }
     os.environ["QIM3D_BACKEND"] = "require"
-    adapter, lib = selected_abi()
-    if lib is None:
-        raise RuntimeError("Matching ChunkProcessing adapter and library required")
+    _, lib = selected_abi()
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(
@@ -115,11 +112,8 @@ def main():
                 output=dtype,
             )
     compare("sobel", filters, "sobel", "sobel_volume_f32", f)
-    if _chunkprocessing._has_round_two(adapter):
-        # Keep the reference sum of squares in range for the widened profile.
-        compare("sobel-u16-wide", filters, "sobel", "sobel_wide_volume_u16", a % 8)
-    else:
-        compare("sobel-u16", filters, "sobel", "sobel_volume_u16")
+    # Keep the reference sum of squares in range for the widened profile.
+    compare("sobel-u16-wide", filters, "sobel", "sobel_wide_volume_u16", a % 8)
     for side in (5, 6, 7, 9):
         compare(
             f"maximum-{side}", filters, "maximum", "rectangle_volume_u16", size=side

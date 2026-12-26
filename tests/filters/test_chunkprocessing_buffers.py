@@ -225,7 +225,7 @@ def test_float64_gaussian_dispatch(native, monkeypatch, selection):
 
 
 @pytest.mark.parametrize("dtype,kind", [("f4", "f32"), ("f8", "f64")])
-def test_gaussian_auto_policy(native, monkeypatch, dtype, kind, public_api):
+def test_gaussian_auto_policy(native, monkeypatch, dtype, kind):
     adapter, lib = native
     src = np.linspace(-1, 1, 5 * 67, dtype=dtype).reshape(5, 67)
     out = np.empty_like(src)
@@ -244,11 +244,7 @@ def test_gaussian_auto_policy(native, monkeypatch, dtype, kind, public_api):
         (1, dict(axes=(1, 0), mode=("mirror", "constant"), cval=2), 1),
     ]:
         # Both public names forward to the same explicit-handle implementation.
-        name = (
-            "gaussian_into"
-            if "mode" in opts and not public_api
-            else "gaussian_zyx_into"
-        )
+        name = "gaussian_zyx_into"
         with (
             patch.object(lib, scan, wraps=getattr(lib, scan)) as bounds,
             patch.object(adapter, name, wraps=getattr(adapter, name)) as call,

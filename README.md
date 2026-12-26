@@ -45,19 +45,19 @@ Use `qim3d[all]` for the optional deep-learning dependencies.
 
 ### Optional ChunkProcessing backend
 
-The experimental
-[ChunkProcessing](https://pypi.org/project/chunkprocessing/) backend is a
-separate opt-in. From this checkout, choose one of the following.
+This branch targets the [ChunkProcessing development source](https://github.com/sporring/ChunkProcessing/tree/9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e).
+With a matching checkout in `../ChunkProcessing` and stable Rust installed,
+run an existing script from the qim3d root using
 
 ```sh
-python -m pip install ".[chunkprocessing]"      # Numerics and FFT
-python -m pip install ".[chunkprocessing-all]"  # Also TIFF, Zarr and HDF5
+uv run --locked --no-default-groups python -m scripts.run_chunkprocessing -- my_script.py
 ```
 
-The precompiled wheels require no Rust toolchain. Existing scripts use
-eligible operations automatically. Set `QIM3D_BACKEND=original` to bypass
-the backend. See the [package guide](docs/CHUNKPROCESSING_WHEEL.md) for
-supported platforms, testing and source development.
+The runner builds the release library and selects the matching Python
+bindings for that process. The published 0.1.0 numerical wheel lacks
+packed masks. Ordinary qim3d installation remains independent of Rust.
+See the [development guide](docs/CHUNKPROCESSING_WHEEL.md) for storage,
+testing and local wheels.
 
 `qim3d` follows the [SPEC-0](https://scientific-python.org/specs/spec-0000/) recommendation for supported Python versions, currently: Python 3.12 – 3.14.
 

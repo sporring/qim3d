@@ -1,55 +1,92 @@
 # ChunkProcessing Python packages
 
-## Public installation
+## Development installation
 
-Use [ChunkProcessing 0.1.0 from PyPI](https://pypi.org/project/chunkprocessing/0.1.0/).
-From a checkout of this qim3d branch choose one of the following.
+The current target is [ChunkProcessing `9ed4677`](https://github.com/sporring/ChunkProcessing/tree/9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e)
+on `version-0.1.1`. Its numerical binding still advertises 0.1.0 and API
+revision 1. The released wheel with the same version lacks `PackedMask`.
+The previous PyPI extras are removed until a distinct compatible release
+exists. Do not select a build by its filename alone.
 
-```sh
-# Numerics including FFT
-python -m pip install ".[chunkprocessing]"
+### Run from source
 
-# Numerics and all three I/O libraries
-python -m pip install ".[chunkprocessing-all]"
-```
-
-The complete extra delegates the format versions to
-`chunkprocessing[tiff,zarr,hdf5]==0.1.0`. For a subset, install e.g.
-`python -m pip install "chunkprocessing[tiff,zarr]==0.1.0"` alongside this
-qim3d version. Individual format packages also work independently.
-Keep the base installation, `all` and ordinary test environments free of
-platform-specific requirements. The release has wheels for macOS 11+
-on Apple Silicon and Intel, Windows x64 and Linux x64 with glibc 2.35+.
-No Rust toolchain, import bridge or library overrides are needed.
-
-With `QIM3D_BACKEND=auto` (the default), supported calls use the installed
-packages according to the numerical and [storage](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery)
-policies. Use `original` to bypass discovery. Use `require` for targeted
-native checks. Missing optional formats remain on the host.
-
-### Development and verification
-
-Run the following from the project root in a clean shell with no
-`PYTHONPATH` or `CHUNKPROCESSING*_LIB` overrides. Use `--extra chunkprocessing`
-for a numerical-only installation and omit the three format test switches.
+Use stable Rust with Cargo and a supported Python environment. Keep
+ChunkProcessing beside qim3d or pass `--source /path/to/ChunkProcessing`.
+For `--storage`, place [geotiff-rust `39e1615`](https://github.com/sporring/geotiff-rust/tree/39e1615f2f94d68b27ccc6f69615943907a38ee5)
+beside ChunkProcessing. The manual Tests workflow pins these same sources.
 
 ```sh
-export QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1
-export QIM3D_TEST_TIFF=1 QIM3D_TEST_HDF5=1 QIM3D_TEST_ZARR=1
-uv run --locked --no-default-groups --group test --extra chunkprocessing-all \
-    python -m pytest tests/test_chunkprocessing_wheel.py tests/filters \
-    tests/io tests/processing/test_translation.py
+# Run your script against the developer numerical library.
+uv run --locked --no-default-groups python -m scripts.run_chunkprocessing -- my_script.py
+
+# Include native dispatch checks and all three storage libraries.
+uv run --locked --no-default-groups --group test python -m scripts.run_chunkprocessing --storage -- -m pytest tests/filters tests/morphology tests/io tests/operations tests/processing/test_translation.py tests/processing/test_chunkprocessing_analysis.py tests/processing/test_structure_tensor.py
 ```
 
-To test a source change, follow the [numerical source build](CHUNKPROCESSING.md#local-reproduction-and-status),
-[TIFF](CHUNKPROCESSING_TIFF.md#local-build-and-verification) or
+The [runner](../scripts/run_chunkprocessing.py) uses the current checkout,
+including uncommitted changes. It runs Cargo with `--locked --release`,
+keeps incremental artifacts in qim3d's ignored `build/chunkprocessing-target`
+or `--target-dir PATH`, and launches a fresh Python process with
+`PYTHONPATH`, `CHUNKPROCESSING_LIB` and any requested format paths set.
+The child receives the appropriate native test switches. Neither the
+parent environment nor the source trees need modifications. Normal
+`QIM3D_BACKEND` policies still apply. Use `require` for eligible calls,
+`original` for a control and the default `auto` for unchanged scripts.
+For manual setup see the [numerical source build](CHUNKPROCESSING.md#local-reproduction-and-status),
+[TIFF](CHUNKPROCESSING_TIFF.md#local-build-and-verification) and
 [HDF5 and Zarr](CHUNKPROCESSING_STORAGE.md#reproduction) instructions.
-Use the matching binding and absolute library path, unset `QIM3D_TEST_WHEEL`
-and start a new interpreter. Explicit overrides take precedence over the
-installed packages. Unset the overrides and checkout path and restart
-Python to return to the released wheels.
+
+### Test locally built developer wheels
+
+In a fresh environment with qim3d and its test dependencies installed,
+point `feed` to an isolated directory
+containing **only** the four matching local wheels for this host. Leave
+`PYTHONPATH` and all library overrides unset. Install from local files
+to avoid resolving the identically versioned PyPI release.
+
+```sh
+python -m pip install --no-index --no-deps "$feed"/chunkprocessing*.whl
+QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1 QIM3D_TEST_TIFF=1 QIM3D_TEST_ZARR=1 QIM3D_TEST_HDF5=1 \
+    python -m pytest tests --ignore=tests/utils/test_server.py --ignore=tests/utils/test_doi.py
+```
+
+### Developer verification on 26 December 2026
+
+Tested qim3d based on `9c7e45b` with ChunkProcessing `9ed4677` on macOS
+arm64, Python 3.12.16. The selections overlap.
+
+| Selection | Passed |
+|---|---:|
+| Source, required numerical backend | 253 |
+| Source, automatic numerical dispatch | 397 |
+| Source, direct SciPy imports blocked in the [guarded subset](CHUNKPROCESSING_REMAINING.md#reproduce-the-current-guarded-subset) | 134 in each of auto and require |
+| Source, manual workflow selection including storage | 517 |
+| Installed wheels, package and development checks | 22 |
+| Installed wheels, full offline suite excluding the two network modules above | 737 |
+
+The 253-test selection includes tests that explicitly switch to the
+original implementation or trigger fallback. Applying the import guard
+to that entire selection blocked 21 such tests. Use the guarded subset
+for direct SciPy import checks.
+
+Built all four wheels locally and compared the loaded libraries byte for
+byte with their wheel members in a clean environment. Tested the released
+0.1.0 Python module and an old native override separately. Both fall back
+in `auto` and report an unavailable binding in `require`.
+
+On an 11 × 17 × 67 input with a reused destination, the adapter benchmark
+observed one native computation each for threshold, extrema, median,
+Gaussian and correlation. Boolean and UInt16 results matched exactly.
+Float32 correlation differed from the Float64 reference by at most
+7.35 × 10⁻⁸. Packed threshold tests verified the original pointers, zero
+padding and exact counts across word boundaries. Intel and AMD validation
+is pending.
 
 ## Pre-release verification history
+
+The [current contract](CHUNKPROCESSING.md#development-contract-for-the-next-release)
+supersedes the older adapter descriptions below. The remaining sections
+record the 0.1.0 trials and their original commands for reproducibility.
 
 See [consumer acceptance for Actions run 51168803403](CHUNKPROCESSING_ACCEPTANCE.md)
 for the exact 0.1.0 wheel hashes, core-only installation, comparison with
@@ -74,7 +111,7 @@ Current qim3d [discovers optional storage wheels independently](CHUNKPROCESSING_
 The [fixture snapshot](../tests/fixtures/chunkprocessing/README.md) records
 provenance and comparison commands for the four shared test files.
 
-## Contract
+## Historical 0.1.0 contract
 
 - Leave the default `QIM3D_BACKEND=auto` and all public signatures unchanged.
   `original` must bypass discovery. `auto` can fall back before execution.

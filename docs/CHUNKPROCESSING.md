@@ -1,17 +1,48 @@
 # Experimental filter backend contract
 
-Start with the [PyPI installation and test instructions](CHUNKPROCESSING_WHEEL.md).
-The current numerical integration uses Python API revision 1.
-Call `backend = chunkprocessing.open_backend(path)`. For the earlier
+## Development contract for the next release
+
+Target ChunkProcessing `9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e`
+on `version-0.1.1`. Both the old release and the
+development module still report 0.1.0 and API revision 1. Until upstream
+increments the revision, require the public `PackedMask` type at import
+alongside API revision 1. Use `open_backend(path)` to check the complete
+native export set. Never mix private handles or emulate older operations.
+A mismatched module or library is unavailable before execution. Preserve
+`original`, `auto`, `require` and the existing per-format storage policies.
+
+Keep `filters.Threshold(level)(a)` on `threshold_into` with a final NumPy
+Boolean destination. The private whole-array experiment
+`_chunkprocessing.threshold_packed(a, level, *, out=None)` accepts positive
+rank 1–4 dense native UInt16 arrays, the same integral levels as the
+public filter and an optional caller-owned `PackedMask`. Return that exact
+destination or allocate one with `PackedMask.empty(a.shape)`. Use a single
+`threshold_packed_into` call with strict greater-than. Never allocate a
+dense mask en route. Each row has ceil(X/64) native UInt64 words, low X
+first, with zero padding. Validate disjoint writable storage and logical
+shape before writing. Decline unsupported calls before dispatch. Consumers
+can retain the result for packed logic and counting. Unpack only at an
+explicit boundary. Directional packed morphology differs from qim3d's
+footprints and stays outside existing filters.
+
+Rust owns `View`, `ViewMut`, `PlaneView`, `Histogram`, convolution planning
+and SIMD selection. The Python whole-array correlation contract remains
+`backend.correlate_into(src, weights, out)` with stored kernel order, zero
+exterior and no flips. Test an asymmetric kernel, odd row widths, caller
+pointers, poisoned padding, exact counts, Boolean output, stale adapters
+and post-dispatch errors. Use the existing numerical tolerances for SIMD.
+No platform-specific tuning or Python-side view descriptors are required.
+
+Start with the [developer installation and test instructions](CHUNKPROCESSING_WHEEL.md).
+Call `backend = chunkprocessing.open_backend(path)`. For the historical
 signatures below, read `operation(lib, src, ...)` as
 `backend.operation(src, ...)`, including plans and workspace queries.
-The old explicit handles remain relevant for pre-revision builds and ABI
-instrumentation. The public revision fixes the operation contracts without
-runtime capability discovery.
+Only ABI instrumentation accesses the private numerical library handle.
 See [optional TIFF I/O](CHUNKPROCESSING_TIFF.md) and [local HDF5 and Zarr](CHUNKPROCESSING_STORAGE.md) for the independent storage bindings.
 
-Target qim3d `d2d9cc0` plus this integration on `chunkProcessingBackend`
-and ChunkProcessing `0fffbca` with its matched revision 2 binding.
+### Historical experiment pins
+
+The initial trial used qim3d `d2d9cc0` and ChunkProcessing `0fffbca`.
 See the [tested builds](CHUNKPROCESSING_RESULTS.md).
 See the [binding requests](CHUNKPROCESSING_REQUIREMENTS.md) for numerical gaps
 and the [coverage review](CHUNKPROCESSING_COVERAGE.md) for the broader
@@ -23,7 +54,7 @@ identify the scalar bindings. Earlier benchmarks refer to older releases.
 The [FFT assessment and translation benchmarks](CHUNKPROCESSING_FFT.md)
 use a newer matched pair at `14dcd12`. The same selector controls
 `qim3d.processing.estimate_translation`. Its reference implementation uses
-NumPy. Older matched pairs still work for their existing operations.
+NumPy.
 The [batched solver checks](CHUNKPROCESSING_RESULTS.md#batched-symmetric-eigensystems)
 use `a6a1ef9`. The [Gaussian policy checks](CHUNKPROCESSING_REMAINING.md#whole-array-integration)
 use `cf0ed66`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
@@ -32,8 +63,8 @@ use `cf0ed66`, including [64-bit pixels](#exact-int64-and-uint64-pixels).
 
 For issues #4–6, tested qim3d `a7a4201` plus this change against ChunkProcessing
 `ee442cf` with `spec/operations/qim3d-buffers.md`. The array revision is
-still 2. Require the matched entry points before dispatch, retain legacy
-eligibility for older pairs and never retry a failed native write.
+still 2. Require the matched entry points before dispatch, reject mismatches
+and never retry a failed native write.
 These additions apply in auto and require. Original remains the control.
 
 * For matching 8/16/32-bit integer YX or ZYX Gaussian derivatives call
@@ -141,8 +172,7 @@ takes precedence even when invalid. For overrides prefer the development
 adapter if supplied on the Python path, otherwise use the installed
 adapter's `open_backend(path)`. Treat an unknown public revision or a
 `BackendUnavailableError` during selection as unavailable before allocating
-a result. An older
-matched pair can still execute its supported subset. Treat a plan
+a result. Treat a plan
 constructor's ValueError as an unsupported argument before handing over
 image storage. Propagate allocation and execution exceptions,
 including native status errors. A failed operation may have written part of
@@ -195,16 +225,13 @@ Integer sources here are signed and unsigned 8, 16 and 32 bits.
   directional images and only bounded morphology rows. Without the library,
   auto can return the original overflow-prone results.
 
-Verify single native calls and borrowed storage, old matched adapters and
+Verify single native calls and borrowed storage, rejected stale adapters and
 failed requests before accepting timings relative to original qim3d.
 
 ## Matched extensions at 68b8f10
 
-For pre-revision builds use `_native.load_matched(path)` when present. Its result checks the
-binding's complete export set. Never retry a rejected pair with the
-permissive loader. Preserve the earlier symbol checks and dispatch subsets
-for older adapters. Public entry points, argument defaults and ownership
-rules stay unchanged. Gate these additions on the matched release.
+Use public bound methods for these operations. The older explicit-handle
+selection and symbol checks have been retired.
 
 * Use `shear_plan(lib, shape, dtype, shifts_zyx, order, "nearest")`
   for 3D nearest and linear shear with integer shift magnitudes ≤ 2⁵².
@@ -292,13 +319,9 @@ reference path. No new streaming or overlap protocol.
   Float32 / Float64. Test exterior samples and half ties explicitly.
 
 For stretch, generate explicit coordinates if the last zoom coordinate
-differs from linspace. For shear on the **older** spatial release, use
-an affine plan only for exactly representable steps. Otherwise use
-`sample_into` with the original linspace additions. Only older adapters
-need the exterior rounding correction. The host shifts distant exterior
-coordinates by whole pixels in bounded blocks on qim3d-owned fields.
-Borrowed fields needing correction stay on the reference path there.
-See the [counterexample](CHUNKPROCESSING_REQUIREMENTS.md).
+differs from linspace. Use the exact shear plan for eligible shifts.
+Borrow coordinates without adjusting exterior values. The native sampler
+handles the [rounding counterexample](CHUNKPROCESSING_REQUIREMENTS.md).
 
 The three coordinate fields cost 24 bytes per output voxel. A rectangular
 slice only builds the selected plane. OME-Zarr supplies dtype and empty
@@ -318,18 +341,16 @@ sampled derivative for this public contract. Test one output only and
 normalized-image agreement within 2e−5 / 1e−10 absolute and relative.
 Automatic UInt8/16 to Float32/64 smoothing is enabled on this release. One line of work suffices for ordered passes,
 with the existing plane bound for scalar-mode partials. Test destination
-identity, strict dispatch, failures without retry and legacy fallback.
+identity, strict dispatch, failures without retry and reference fallback.
 
 ## Exact Int64 and UInt64 pixels
 
-Use the matched `1b2cb73` adapter and library for the following calls.
-The array revision alone does not distinguish this release. Check the
-adapter's wide pixel types after matching its complete export set. Keep
-scalar symbol selection in ChunkProcessing. In auto mode use the reference
-for older releases or unsupported combinations. Require mode must reject
-these before execution. Preserve execution errors without retry.
+Use the public whole-array methods for the following operations. Keep
+scalar selection in ChunkProcessing. In auto mode use the reference for
+unsupported combinations. Require mode must reject these before execution.
+Preserve execution errors without retry.
 
-| qim3d operation | Private binding after the library handle | Supported subset |
+| qim3d operation | Public backend method | Supported subset |
 |---|---|---|
 | `filters.Threshold(level)` | `threshold_into(src, level, mask)` | Rank 1–4 including empty. Strict greater than an in-range Python or NumPy integer. Exclude Boolean and floating levels. Write canonical Boolean bytes. |
 | `filters.minimum`, `maximum` and corresponding classes | `minimum_into(src, out)`, `maximum_into(src, out)` | Centered scalar size 3, reflect, all axes, no footprint. No image scratch. |
@@ -479,17 +500,13 @@ image reductions in qim3d. Check scan counts at the ABI, including zero
 for identity and decisive padding. Keep derivative eligibility separate.
 Do not pass the policy for integer images, mixed output or derivatives.
 
-The adapter revision and function signature did not change. Check for
-the private binding helper `_needs_propagation` without calling it.
-Preserve the earlier selection for older pairs without retrying a failed
-native call. The binding selects propagation
+The binding selects propagation
 for nonfinite samples, negative zero and Float64 magnitude above one
 quarter of the maximum, including applicable finite constant padding.
 Test the selected symbols on 3D images, including a partial 64-element
 block. Compare NaN locations and all other bits against the line kernel.
 Ordinary smoothing allows small rounding errors even on constant inputs.
-It does not guarantee exact local bounds. Bindings without propagation
-support defer exceptional requests to SciPy in auto. Never scan data when the library
+It does not guarantee exact local bounds. Never scan data when the library
 is absent or for integer, Boolean or threshold calls.
 Compare finite extrema and median exactly. For normalized Gaussian
 fixtures use absolute and relative tolerances of 1e-6 for Float32 and
@@ -510,9 +527,7 @@ for shifted anchors, dilation reversal, all five modes, top hats and
 Boolean XOR. Check single-call dispatch, output identity and exact
 results for both rectangle and general paths. Rectangle scratch is at
 most six lines of the longest axis. Avoid constructing a Boolean cube
-for valid integer morphology sizes. A matched pre-rectangle adapter
-can still run its older subset. Keep the 125-entry auto cutoff only
-for those older dense plans. Reject a mismatched library before writes.
+for valid integer morphology sizes. Reject a mismatched library before writes.
 
 qim3d interprets `output` as a destination or dtype specification.
 For a matching native dtype object, numeric string or scalar class,
@@ -527,8 +542,7 @@ and UInt16 sources with a Float32 or Float64 destination to
 axes, modes, radii and truncation rules as same-type smoothing. Validate
 constant padding in destination precision. Preserve fractional values
 through each typed pass, using one scratch line of max(shape) output
-elements. Use automatic dispatch on the optimized spatial release. Keep older
-line kernels opt-in because of their measured cost. Test unit
+elements. Use automatic dispatch on the optimized spatial release. Test unit
 impulses, random values, reordered memory exclusions,
 explicit output identity and zero-sigma copies. Compare to SciPy with
 absolute and relative tolerances 1e-6 for Float32 and 1e-10 for Float64.
@@ -715,9 +729,9 @@ default. Set `QIM3D_BACKEND=original` for the control or
 
 ## Packaging
 
-qim3d remains MIT. The optional `chunkprocessing` and `chunkprocessing-all`
-extras install separate MPL-2.0 wheels. The [package guide](CHUNKPROCESSING_WHEEL.md)
-records installation, benchmarks, rollback and outstanding platform tests.
+qim3d remains MIT. The optional MPL-2.0 backend currently uses a
+[matched developer build](CHUNKPROCESSING_WHEEL.md). Restore the optional
+extras after verifying a uniquely versioned release.
 No native binaries or upstream implementation ship with qim3d.
 
 Follow ChunkProcessing's release checklist in its README and

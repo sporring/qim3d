@@ -60,10 +60,6 @@ def _native_correlation(reference, moving, selection):
     binding = cp._binding(selection, "estimate_translation")
     if binding is None:
         return NotImplemented
-    if isinstance(binding, cp._LegacyBackend) and not hasattr(
-        binding.adapter, "fft_plan"
-    ):
-        return cp._unsupported(selection, "estimate_translation")
 
     d, h, w = reference.shape
     with binding.fft_plan(reference.shape, real=True) as plan:

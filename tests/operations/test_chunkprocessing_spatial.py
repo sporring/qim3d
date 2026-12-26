@@ -37,15 +37,15 @@ def test_spatial_fallback(monkeypatch, volume):
     monkeypatch.setenv("QIM3D_BACKEND", "require")
     with pytest.raises(RuntimeError, match="unavailable"):
         segmentation.connected_components(mask)
-    monkeypatch.setattr(cp, "_load", lambda path: (object(), object()))
-    with pytest.raises(NotImplementedError):
+    monkeypatch.setattr(cp, "_package", lambda development: object())
+    with pytest.raises(RuntimeError, match="unavailable"):
         _spatial.zoom(volume, 2, order=1)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(
         _spatial.zoom(volume, 2, order=1), ndimage.zoom(volume, 2, order=1)
     )
     legacy = SimpleNamespace(label_into=None, load_matched=None)
-    monkeypatch.setattr(cp, "_load", lambda path: (legacy, object()))
+    monkeypatch.setattr(cp, "_package", lambda development: legacy)
     np.testing.assert_array_equal(
         _spatial.zoom(volume, 2, order=3), ndimage.zoom(volume, 2, order=3)
     )
@@ -58,7 +58,7 @@ def test_spatial_fallback(monkeypatch, volume):
         _spatial.zoom(volume.T, 2, order=0), ndimage.zoom(volume.T, 2, order=0)
     )
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="unavailable"):
         _spatial.zoom(volume.T, 2, order=0)
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     monkeypatch.setattr(
@@ -271,11 +271,9 @@ def test_sampling_borrowed_coordinates(native, monkeypatch, volume):
         assert _spatial.map_coordinates(volume, coords, 1, "nearest")[0] == 27735
         call.assert_called_once()
     np.testing.assert_array_equal(coords, [[5.1], [4.5], [-0.6]])
-    # Older bindings need the host correction and cannot modify borrowed fields.
-    with patch.object(
-        cp, "_load", return_value=(SimpleNamespace(label_into=True), lib)
-    ):
-        with pytest.raises(NotImplementedError):
+    # Reject incomplete adapters without modifying borrowed fields.
+    with patch.object(cp, "_package", return_value=SimpleNamespace(label_into=True)):
+        with pytest.raises(RuntimeError, match="unavailable"):
             _spatial.map_coordinates(volume, coords, 1, "nearest")
     with pytest.raises(NotImplementedError):
         _spatial.map_coordinates(volume, np.full((3, 1), np.nan), 0)

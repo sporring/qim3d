@@ -3,16 +3,16 @@ revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
-    "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'win32'",
+    "python_full_version >= '3.15' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.13.*' and sys_platform == 'win32'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.13' and sys_platform == 'win32'",
+    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
     "python_full_version < '3.13' and sys_platform == 'emscripten'",
+    "python_full_version == '3.13.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -646,73 +646,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a3/a5/cc188879ab8e8a36d295f888335f0a2875e39bcdacc6fe3207427c14036f/charset_normalizer-3.5.3-cp37-abi3-win_amd64.whl", hash = "sha256:a5a7e0326566759f9a7bc44f4b9a179cc40a297e09e759b0bc7c848c06347527", size = 200667, upload-time = "2026-11-23T02:46:27.221Z" },
     { url = "https://files.pythonhosted.org/packages/d5/a3/4a6047c40414f170ad09a6d44c1a0663914924619304817c2e33d19fae75/charset_normalizer-3.5.3-cp37-abi3-win_arm64.whl", hash = "sha256:e4f85c34f9be32ec5568a0668fb8bc029d3e729285fb8fccc38695e185379a9b", size = 290628, upload-time = "2026-11-23T02:46:29.06Z" },
     { url = "https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl", hash = "sha256:96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132", size = 68878, upload-time = "2026-11-23T02:46:50.665Z" },
-]
-
-[[package]]
-name = "chunkprocessing"
-version = "0.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/55/60/ec9b4c0fb403edce33e69b5d184e05ba0ae816a08aed16db579f2527aa08/chunkprocessing-0.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:a88278eb5fac412ebf0e93f0b845252a8dd3f503d211f9f92ee1e29ad19d2eab", size = 1506573, upload-time = "2026-12-22T22:52:48.396Z" },
-    { url = "https://files.pythonhosted.org/packages/57/ad/bcb8a3ddd7e28ce7654ef356cc9d4d534fbede185b9ffbc28bcf34c94473/chunkprocessing-0.1.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:9847bfd06bf60cd70018647d2e71e4eaf73ac7c57e7bd04a220d28990ffd921d", size = 1797039, upload-time = "2026-12-22T22:52:50.493Z" },
-    { url = "https://files.pythonhosted.org/packages/78/d8/5ca65947fa66d8574ee690aea4ab9f86cc3bd7f24168eb2cb3f032d55858/chunkprocessing-0.1.0-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:c6d7a9209231142553a5d56218c3550d56fd0d0fe1201aa36e5cbd62b760d481", size = 1997639, upload-time = "2026-12-22T22:52:52.046Z" },
-    { url = "https://files.pythonhosted.org/packages/c2/a1/fd1271ce961f0f5444d396f5571a7f63773ac53afd31dedef74e7a6315ee/chunkprocessing-0.1.0-py3-none-win_amd64.whl", hash = "sha256:0b8dc34f36dcb85dcd9c267ab6f3856869706806495337739be4be75a855fc26", size = 1858071, upload-time = "2026-12-22T22:52:53.45Z" },
-]
-
-[package.optional-dependencies]
-hdf5 = [
-    { name = "chunkprocessing-hdf5" },
-]
-tiff = [
-    { name = "chunkprocessing-tiff" },
-]
-zarr = [
-    { name = "chunkprocessing-zarr" },
-]
-
-[[package]]
-name = "chunkprocessing-hdf5"
-version = "0.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/64/c07164398da76d35e85d8c1c6544018b92d79eee4e11480608b5735f06f9/chunkprocessing_hdf5-0.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:b78ee16a44392d3bc75bd563e5292a720a4c5cb7d99ce17a8da0c83a9127d6ff", size = 2396973, upload-time = "2026-12-22T23:04:42.41Z" },
-    { url = "https://files.pythonhosted.org/packages/3f/8c/0e6e74388cbf0198e882e5572ade830363bda5b48ef2b29c92ac186f2e58/chunkprocessing_hdf5-0.1.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:7d2051c38bf32bfb6968c4246c08c12e5ae3d9472e8907a50fdefdc035ce62dd", size = 2853135, upload-time = "2026-12-22T23:04:43.879Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/4e/8711a866399568e75016df32d54e9b3a5bf1325ed0ddffc14ebfb7136078/chunkprocessing_hdf5-0.1.0-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:be31fb45dad0af79dec1ee6713cbdbea156e3dfc312058d1b2bbb27788f2ba74", size = 2953275, upload-time = "2026-12-22T23:04:45.286Z" },
-    { url = "https://files.pythonhosted.org/packages/ee/07/7c4e8be674a13e1333e1d553a35fda794382e7ce5b39b17df850363dbed1/chunkprocessing_hdf5-0.1.0-py3-none-win_amd64.whl", hash = "sha256:b4b22ea80f0211000755e0624fd315b36da5dc95c3042aae77ea1b7030994750", size = 2638731, upload-time = "2026-12-22T23:04:46.826Z" },
-]
-
-[[package]]
-name = "chunkprocessing-tiff"
-version = "0.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/1d/31d62b971c8805da658a67835af5f133a66c21e810a064180d2c8ef972f7/chunkprocessing_tiff-0.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:a3e8c0453df22b3732bc69e10efa122205468b1082e4c3c9d19fe1722ccd682a", size = 504900, upload-time = "2026-12-22T23:04:48.847Z" },
-    { url = "https://files.pythonhosted.org/packages/d1/5e/48771ecf5774117846d3ae1c982e9479ea45d5668a9100c73d0f01da9bf8/chunkprocessing_tiff-0.1.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:1c40b6ebfc58897b4d9072ab353dc6e8409c18213e3c70b404640f079eea0442", size = 552007, upload-time = "2026-12-22T23:04:50.258Z" },
-    { url = "https://files.pythonhosted.org/packages/38/46/c4c3ba7e4610f1dbdcbf5ca34edc98bf9060bac1492517aa810ceda748f4/chunkprocessing_tiff-0.1.0-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:8d65a19538484bb91d4b1deb0da15766a1e7abead5396dccd2973e8e76c896c5", size = 585231, upload-time = "2026-12-22T23:04:51.668Z" },
-    { url = "https://files.pythonhosted.org/packages/8a/3f/3a12db326576a65d8b514cf6b392e714bf9039e11dcda428c69eed5367bf/chunkprocessing_tiff-0.1.0-py3-none-win_amd64.whl", hash = "sha256:6e9886c6ee37783c69743fa13adb62f3a206c890ed3176172b71fe24d3ac6a6c", size = 436287, upload-time = "2026-12-22T23:04:53.287Z" },
-]
-
-[[package]]
-name = "chunkprocessing-zarr"
-version = "0.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/bd/af/95532b2d05f46112a38b91d3be309ba2ba4eb9a2ac3b6af3b0f82532ccaa/chunkprocessing_zarr-0.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:6b7912f847bfd1f2c643309b18ef65213f4d5179875d0ed9a032b99b93be7832", size = 1812750, upload-time = "2026-12-22T23:04:51.472Z" },
-    { url = "https://files.pythonhosted.org/packages/24/95/9aba4b723f2569c2965da9edd382dc5b0932f53860c942ecdf4e9d1752a0/chunkprocessing_zarr-0.1.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:8c2c493c106431ab1ed97b1b9930309f2ef48fe2b09246cad94bbed872efa265", size = 2027344, upload-time = "2026-12-22T23:04:53.042Z" },
-    { url = "https://files.pythonhosted.org/packages/81/75/7b7f89e09e696ceef5645507e1d10333ac093eb3a8f241a66f1088b5a399/chunkprocessing_zarr-0.1.0-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:dfda7b071e1759ee5a924c42afa0ad257e2ab4bee6401fb7e9cbec2f3f4b8ff0", size = 2241507, upload-time = "2026-12-22T23:04:54.697Z" },
-    { url = "https://files.pythonhosted.org/packages/7e/b7/d491807de2979f6f6da84f097efa23454b79a9149e39d706b9455c679369/chunkprocessing_zarr-0.1.0-py3-none-win_amd64.whl", hash = "sha256:0e276ac6e8cc985362a77bb9af572909bbf63ed09e4ad38040da1f7060f56254", size = 1617958, upload-time = "2026-12-22T23:04:56.227Z" },
 ]
 
 [[package]]
@@ -4306,12 +4239,6 @@ all = [
     { name = "torchinfo" },
     { name = "torchvision" },
 ]
-chunkprocessing = [
-    { name = "chunkprocessing" },
-]
-chunkprocessing-all = [
-    { name = "chunkprocessing", extra = ["hdf5", "tiff", "zarr"] },
-]
 deep-learning = [
     { name = "monai" },
     { name = "torch" },
@@ -4360,8 +4287,6 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "chunkprocessing", marker = "extra == 'chunkprocessing'", specifier = "==0.1.0" },
-    { name = "chunkprocessing", extras = ["tiff", "zarr", "hdf5"], marker = "extra == 'chunkprocessing-all'", specifier = "==0.1.0" },
     { name = "dask", specifier = ">=2023.6.0" },
     { name = "dask-image", specifier = ">=2024.5.3" },
     { name = "h5py", specifier = ">=3.9.0" },
@@ -4397,7 +4322,7 @@ requires-dist = [
     { name = "trimesh", specifier = ">=4.4.9" },
     { name = "zarr", specifier = ">=3.0" },
 ]
-provides-extras = ["chunkprocessing", "chunkprocessing-all", "deep-learning", "all"]
+provides-extras = ["deep-learning", "all"]
 
 [package.metadata.requires-dev]
 dev = [

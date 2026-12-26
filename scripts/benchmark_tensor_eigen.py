@@ -18,7 +18,7 @@ from scripts._chunkprocessing_probe import selected_abi
 from scripts.benchmark_maximum_calls import sample
 
 
-def batched(adapter, lib, fields, full):
+def batched(adapter, fields, full):
     # structure-tensor stores XX, YY, ZZ, XY, XZ, YZ. Pass borrowed views.
     src = tuple(fields[i] for i in (0, 3, 4, 1, 5, 2))
     values = np.empty((3, *fields.shape[1:]), dtype=np.float32)
@@ -26,10 +26,10 @@ def batched(adapter, lib, fields, full):
     descending = tuple(values[::-1])
     if full:
         out = (*descending, *(component for row in vectors[::-1] for component in row))
-        adapter.symmetric_eigensystem3_into(lib, src, out)
+        adapter.symmetric_eigensystem3_into(src, out)
     else:
-        adapter.symmetric_eigenvalues3_into(lib, src, descending)
-        adapter.symmetric_eigenvector3_into(lib, src, 2, vectors)
+        adapter.symmetric_eigenvalues3_into(src, descending)
+        adapter.symmetric_eigenvector3_into(src, 2, vectors)
     return values, vectors
 
 
@@ -100,7 +100,7 @@ def compare(adapter, lib, baseline, volume, full, noise):
     else:
         fields = st.structure_tensor_3d(volume, 1.0, 6.0)
         fields.flags.writeable = False
-        solve = partial(batched, adapter, lib, fields, full)
+        solve = partial(batched, adapter, fields, full)
         verify(fields, *solve())
         verify(fields, *fused, fused=True)
         measure(
@@ -114,7 +114,7 @@ def compare(adapter, lib, baseline, volume, full, noise):
         )
         del fields, solve
         routes["batched"] = lambda: batched(
-            adapter, lib, st.structure_tensor_3d(volume, 1.0, 6.0), full
+            adapter, st.structure_tensor_3d(volume, 1.0, 6.0), full
         )
     del original, fused
     measure(label, routes)
@@ -128,8 +128,6 @@ if __name__ == "__main__":
     baseline = runpy.run_path(args.original_tensor)["structure_tensor"]
     os.environ["QIM3D_BACKEND"] = "require"
     adapter, lib = selected_abi()
-    if lib is None or not hasattr(adapter, "symmetric_eigensystem3_into"):
-        raise RuntimeError("The matched batched eigensolver release is required")
     a = np.random.default_rng(42).standard_normal(args.shape, dtype="f4")
     a.flags.writeable = False
     print("case,route,warm1_ms,warm2_ms,median_ms,speedup,traced_MiB")

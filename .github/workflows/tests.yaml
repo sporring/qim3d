@@ -2,6 +2,9 @@ name: Tests
 
 on: workflow_dispatch
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -38,14 +41,26 @@ jobs:
       - name: Run tests
         run: just test -v
 
-      - name: Test released ChunkProcessing wheels
-        env:
-          QIM3D_TEST_NATIVE: "1"
-          QIM3D_TEST_WHEEL: "1"
-          QIM3D_TEST_TIFF: "1"
-          QIM3D_TEST_HDF5: "1"
-          QIM3D_TEST_ZARR: "1"
+      - name: Checkout the ChunkProcessing development snapshot
+        uses: actions/checkout@v7
+        with:
+          repository: sporring/ChunkProcessing
+          ref: 9ed467751ee0ae9acfd3d8ed48d2bf7ef536463e
+          path: build/ChunkProcessing
+          persist-credentials: false
+
+      - name: Checkout the matching TIFF dependency
+        uses: actions/checkout@v7
+        with:
+          repository: sporring/geotiff-rust
+          ref: 39e1615f2f94d68b27ccc6f69615943907a38ee5
+          path: build/geotiff-rust
+          persist-credentials: false
+
+      - name: Test ChunkProcessing development bindings
         run: >-
-          uv run --locked --no-default-groups --group test --extra chunkprocessing-all
-          python -m pytest tests/test_chunkprocessing_wheel.py tests/filters
-          tests/io tests/processing/test_translation.py
+          uv run --locked --no-default-groups --group test
+          python -m scripts.run_chunkprocessing --storage --source build/ChunkProcessing
+          -- -m pytest tests/filters tests/morphology tests/io tests/operations
+          tests/processing/test_translation.py tests/processing/test_chunkprocessing_analysis.py
+          tests/processing/test_structure_tensor.py

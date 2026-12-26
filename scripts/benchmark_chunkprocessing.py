@@ -59,8 +59,6 @@ def measure(operation, backend, reuse, shape):
     if native:
         start = perf_counter_ns()
         cp, lib = selected_abi()
-        if lib is None:
-            raise RuntimeError("ChunkProcessing unavailable")
         setup = elapsed(start)
 
     rng = np.random.default_rng(SEED)
@@ -92,14 +90,14 @@ def measure(operation, backend, reuse, shape):
         if backend == "adapter":
             dst = out if reuse else np.empty(a.shape, dtype=dtype)
             if operation == "threshold":
-                return cp.threshold_into(lib, a, 32767, dst)
+                return cp.threshold_into(a, 32767, dst)
             if operation == "correlate":
-                return cp.correlate_into(lib, a, weights, dst)
+                return cp.correlate_into(a, weights, dst)
             if operation == "gaussian":
-                return cp.gaussian_zyx_into(lib, a, param, dst)
+                return cp.gaussian_into(a, param, dst)
             if operation == "median":
-                return cp.median_into(lib, a, param // 2, dst, mode="reflect")
-            return getattr(cp, operation + "_into")(lib, a, dst)
+                return cp.median_into(a, param // 2, dst, mode="reflect")
+            return getattr(cp, operation + "_into")(a, dst)
         if operation == "threshold":
             return threshold(a)
         return getattr(filters, operation)(a, param, output=out)

@@ -1,8 +1,11 @@
 # ChunkProcessing 0.1.0 Python consumer acceptance
 
+This is the historical acceptance record for the published release. For
+current builds use the [developer installation](CHUNKPROCESSING_WHEEL.md#development-installation).
+
 ## Public release on PyPI
 
-On 23 December 2026 all four [public packages](CHUNKPROCESSING_WHEEL.md#public-installation)
+On 23 December 2026 all four public packages
 were available at 0.1.0. All 16 wheel digests in PyPI metadata matched
 the corresponding files from Actions run 51168803403. On macOS arm64,
 pip downloaded the four wheels directly from PyPI. A fresh Python 3.12.16

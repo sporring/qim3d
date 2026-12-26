@@ -1,7 +1,6 @@
 """Private whole-array segmentation and sampling adapters."""
 
 import logging
-from math import gcd
 
 import numpy as np
 
@@ -51,31 +50,11 @@ def _binding(operation, src, *, valid=True, order=None):
     if binding is None:
         return None
     spline = order is not None and order > 1
-    legacy = isinstance(binding, cp._LegacyBackend)
-    if legacy:
-        adapter = binding.adapter
-        revision2 = (order is None and src.ndim == 2) or (
-            spline and src.dtype.kind in "iu"
-        )
-        if (
-            not hasattr(adapter, "label_into")
-            or (wide_pixels and not cp._has_integer64(adapter, src.dtype))
-            or (spline and not cp._has_extensions(adapter))
-            or (revision2 and not cp._has_round_two(adapter))
-        ):
-            cp._unsupported(selection, operation)
-            return None
     if order is not None:
         # Validate ownership and reachable bytes before even a float reduction.
         try:
-            if not legacy:
-                if binding.validate_sampling_source(src) is not src:
-                    raise RuntimeError("ChunkProcessing replaced the sampling source")
-            elif not cp._dense(src):
-                if not hasattr(adapter, "_sampling_storage"):
-                    cp._unsupported(selection, operation)
-                    return None
-                adapter._sampling_storage(src, src.dtype, src.shape)
+            if binding.validate_sampling_source(src) is not src:
+                raise RuntimeError("ChunkProcessing replaced the sampling source")
         except ValueError:
             cp._unsupported(selection, operation)
             return None
@@ -93,7 +72,6 @@ def _binding(operation, src, *, valid=True, order=None):
 
 
 def _prefilter(order):
-    # Older bindings do not take this keyword, even for linear sampling.
     return {"prefilter": True} if order > 1 else {}
 
 
@@ -254,8 +232,8 @@ def rotate(src, angle, axes, order):
     return ndimage.rotate(src, angle, axes, order=order)
 
 
-def _coordinates_supported(binding, src, coords, order, mode, owned):
-    if not (
+def _coordinates_supported(src, coords):
+    return (
         cp._dense(coords)
         and coords.dtype == np.float64
         and coords.size
@@ -263,43 +241,15 @@ def _coordinates_supported(binding, src, coords, order, mode, owned):
         and len(coords) == src.ndim
         and np.isfinite(coords.min())
         and np.isfinite(coords.max())
-    ):
-        return False
-    if (
-        not isinstance(binding, cp._LegacyBackend)
-        or cp._has_extensions(binding.adapter)
-        or order != 1
-        or mode != "nearest"
-        or src.dtype.kind not in "iu"
-    ):
-        return True
-    # The earlier spatial ABI clamps linear coordinates to [-1, n]. Outside this
-    # range SciPy repeats the edge taps but retains their fractional weights.
-    # Shift by whole pixels into the adjacent exterior interval to preserve
-    # integer half ties. Only touch private coordinate fields, in bounded blocks.
-    for field, n in zip(coords, src.shape):
-        if field.min() >= -1 and field.max() <= n:
-            continue
-        if not owned:
-            return False
-        with np.nditer(
-            field,
-            flags=["external_loop", "buffered"],
-            op_flags=["readwrite"],
-            buffersize=32768,
-        ) as blocks:
-            for block in blocks:
-                base = np.floor(block)
-                block -= base - np.clip(base, -1, n - 1)
-    return True
+    )
 
 
-def map_coordinates(src, coords, order, mode="constant", *, owned=False, out=None):
+def map_coordinates(src, coords, order, mode="constant", *, out=None):
     binding = _binding(
         "map_coordinates", src, order=order, valid=mode in ("constant", "nearest")
     )
     if binding is not None:
-        if _coordinates_supported(binding, src, coords, order, mode, owned):
+        if _coordinates_supported(src, coords):
             if out is None:
                 out = np.empty(coords.shape[1:], src.dtype)
             result = binding.sample_into(
@@ -331,39 +281,13 @@ def stretch(src, shape, order):
 
 
 def shear(src, shifts, order):
-    """Use the exact shear descriptor or the older binary-step affine subset."""
+    """Use a single exact whole-volume shear plan."""
     if type(order) is not int or order not in (0, 1):
         return NotImplemented
     binding = _binding("shear3d", src, order=order)
     if binding is None:
         return NotImplemented
-    if not isinstance(binding, cp._LegacyBackend) or cp._has_extensions(
-        binding.adapter
-    ):
-        if any(abs(s) > 2**52 for row in shifts for s in row):
-            return NotImplemented
-        plan = binding.shear_plan(src.shape, src.dtype, shifts, order, "nearest")
-        return _apply("shear3d", src, plan)
-
-    # The integer bound keeps intermediate sums exactly representable even
-    # when the binary step denominator is as large as the longest dimension.
-    if max(*src.shape, *(abs(s) for row in shifts for s in row)) >= 2**24:
+    if any(abs(s) > 2**52 for row in shifts for s in row):
         return NotImplemented
-    spans = tuple(max(1, n - 1) for n in src.shape)
-    for row in shifts:
-        for shift, span in zip(row, spans):
-            denominator = span // gcd(2 * shift, span)
-            if denominator & (denominator - 1):  # Not a power of two.
-                return NotImplemented
-    shifts = np.asarray(shifts, np.float64)
-    matrix = np.eye(3) + 2 * shifts / spans
-    plan = binding.affine_plan(
-        src.shape,
-        src.shape,
-        src.dtype,
-        matrix,
-        -shifts.sum(axis=1),
-        order,
-        "nearest",
-    )
+    plan = binding.shear_plan(src.shape, src.dtype, shifts, order, "nearest")
     return _apply("shear3d", src, plan)

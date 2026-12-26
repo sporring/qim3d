@@ -1,17 +1,15 @@
 """Private adapter for the optional ChunkProcessing CPU binding."""
 
-import inspect
 import logging
 import math
 import os
-from functools import lru_cache, partial
-from pathlib import Path
+from functools import lru_cache
 
 import numpy as np
 
 _logger = logging.getLogger(__name__)
 
-# Guard derivatives and older adapters without automatic smoothing selection.
+# Guard derivatives and constants that require headroom for accumulation.
 _GAUSSIAN_LIMIT = np.finfo(np.float64).max / 4
 
 
@@ -22,39 +20,8 @@ def backend():
     return mode
 
 
-def _has_analysis_api(adapter):
-    # The array-analysis release introduced rectangles, promoted Sobel
-    # and the derivative API together, without changing the ABI number.
-    return hasattr(adapter, "tensor_plan")
-
-
-def _has_extensions(adapter):
-    # This release pairs the complete export check with corrected sampling,
-    # structured morphology, Gaussian derivatives and prefiltered splines.
-    return hasattr(adapter, "load_matched")
-
-
-def _has_round_two(adapter):
-    return (
-        _has_extensions(adapter) and getattr(adapter, "ARRAY_FILTER_REVISION", 0) >= 2
-    )
-
-
-def _has_buffer_api(adapter):
-    # The matched buffer extensions did not increment ARRAY_FILTER_REVISION.
-    return _has_round_two(adapter) and hasattr(
-        adapter, "gaussian_derivative_workspace_bytes"
-    )
-
-
 def _integer64(dtype):
     return dtype in (np.int64, np.uint64)
-
-
-def _has_integer64(adapter, dtype):
-    # The array revision stayed at 2. load_matched validates all exports
-    # for the adapter's operation-specific selection types.
-    return dtype in getattr(adapter, "_SELECT_TYPES", ())
 
 
 @lru_cache(maxsize=2)
@@ -62,30 +29,27 @@ def _package(development):
     if development:
         try:
             from bindings.python import chunkprocessing
+        except ModuleNotFoundError as exc:
+            if exc.name not in ("bindings", "bindings.python"):
+                return None
         except ImportError:
-            # Early source adapters only provided bindings.python._native.
-            try:
-                from bindings.python import _native
-            except ImportError:
-                pass
-            else:
-                return _native, True
+            return None
         else:
-            return chunkprocessing, True
+            return chunkprocessing
     try:
         import chunkprocessing
     except ImportError:
-        return None, False
-    return chunkprocessing, False
+        return None
+    return chunkprocessing
 
 
 def _load(path):
-    package, source = _package(path is not None)
-    if package is None:
-        return None, None
-    if not hasattr(package, "API_REVISION"):
-        return _legacy_load(path, source)
-    if package.API_REVISION != 1:
+    package = _package(path is not None)
+    # The packed-mask development snapshot still shares version 0.1.0 and
+    # API revision 1 with the released wheel. Check one public type at selection.
+    if getattr(package, "API_REVISION", None) != 1 or not hasattr(
+        package, "PackedMask"
+    ):
         return None, None
     # ChunkProcessing caches successful selections by absolute path. Never
     # cache a failed open or catch availability errors during execution.
@@ -93,122 +57,6 @@ def _load(path):
         return package, package.open_backend(path)
     except package.BackendUnavailableError:
         return None, None
-
-
-def _installed(path):
-    # Pre-revision 0.1 wheels have only a private explicit-handle API.
-    try:
-        import chunkprocessing as package
-        import chunkprocessing._native as _native
-    except ImportError:
-        return None, None
-    version = getattr(package, "__version__", "")
-    if not version.startswith("0.1.") or not _has_extensions(_native):
-        return None, None
-    if path is not None:
-        lib = _native.load_matched(path)
-    else:
-        try:
-            lib = package._library()
-        except (AttributeError, OSError, RuntimeError):
-            return None, None
-        # The package caches its first handle, even if an earlier override
-        # has since been removed. Do not silently reuse an external binary.
-        if (
-            lib is None
-            or Path(lib._name).parent != Path(package.__file__).resolve().parent
-        ):
-            return None, None
-    return (_native, lib) if lib is not None else (None, None)
-
-
-@lru_cache(maxsize=1)
-def _legacy_load(path, source):
-    if not source:
-        return _installed(path)
-    if not path:
-        return None, None
-    # An explicit development override may be paired with a source checkout.
-    # Never fall through to the bundled binary when an override fails.
-    from bindings.python import _native
-
-    if _has_extensions(_native):
-        lib = _native.load_matched(path)
-        return (_native, lib) if lib is not None else (None, None)
-    lib = _native.load(path)
-    # Older v1 libraries may load successfully but lack the scalar exports.
-    # Check the matching set once. The binding selects the kernel at call time.
-    if lib is None or not all(
-        hasattr(_native, name)
-        for name in ("threshold_into", "_TYPES", "_threshold_name")
-    ):
-        return None, None
-    if _has_analysis_api(_native) and not all(
-        hasattr(_native, name)
-        for name in (
-            "gradient_into",
-            "hessian_into",
-            "sobel_magnitude_into",
-            "grey_plan",
-        )
-    ):
-        return None, None
-    spatial = hasattr(_native, "label_into")
-    if spatial and not all(
-        hasattr(_native, name)
-        for name in (
-            "label_workspace_len",
-            "boxes_into",
-            "edt_into",
-            "zoom_plan",
-            "affine_plan",
-            "rotate_plan",
-            "sample_into",
-            "gaussian_into",
-        )
-    ):
-        return None, None
-    symbols = ["boxes_i32", "boxes_intp"] if spatial else []
-    for kind in _native._TYPES.values():
-        if spatial:
-            symbols.append(f"sample_{kind}")
-            if kind != "mask":
-                symbols.extend(
-                    (f"label_{kind}", f"edt_{kind}", f"gaussian_lines_{kind}_{kind}")
-                )
-            if kind in ("f32", "f64"):
-                symbols.append(f"gaussian_partial_{kind}")
-            if kind in ("u8", "u16"):
-                symbols.extend(
-                    (f"gaussian_lines_{kind}_f32", f"gaussian_lines_{kind}_f64")
-                )
-        ops = ["maximum", "minimum", "median"]
-        if kind != "mask":
-            ops.append("gaussian")
-        if hasattr(_native, "grey_plan"):
-            ops.append("neighborhood")
-            if kind != "mask":
-                ops.append("gaussian_mode")
-            if kind in ("f32", "f64"):
-                ops.append("sobel")
-        if _has_analysis_api(_native):
-            ops.append("rectangle")
-            if kind in ("f32", "f64"):
-                ops.append("analysis")
-            elif kind != "mask":
-                ops.append("sobel")
-                if kind in ("i32", "u32"):
-                    ops.append("sobel_saturate")
-        for op in ops:
-            if not hasattr(lib, f"cp_v1_{op}_volume_{kind}"):
-                return None, None
-        if kind != "mask" and not hasattr(
-            lib, "cp_v1_" + _native._threshold_name(kind)
-        ):
-            return None, None
-    if not all(hasattr(lib, "cp_v1_" + name) for name in symbols):
-        return None, None
-    return _native, lib
 
 
 def _dense(a):
@@ -225,8 +73,7 @@ def _dense(a):
 def _compatible_values(src, operation, limit=None):
     if operation == "threshold" or src.dtype.kind != "f":
         return True
-    # Older rank filters use total ordering. Fast Gaussian smoothing adds
-    # symmetric pairs in Float64. Reduce without a full-image mask.
+    # Keep derivative and non-flat morphology checks free of image-sized masks.
     low, high = src.min(), src.max()
     if not (np.isfinite(low) and np.isfinite(high)):
         return False
@@ -258,53 +105,14 @@ def _unsupported(selection, operation):
     return NotImplemented
 
 
-class _LegacyBackend:
-    """Bind the leading library argument used by pre-revision adapters."""
-
-    def __init__(self, adapter, lib):
-        self.adapter = adapter
-        self.lib = lib
-
-    def __getattr__(self, name):
-        method = getattr(self.adapter, name)
-        if name == "label_workspace_len":
-            return method
-        return partial(method, self.lib)
-
-
 def _binding(selection, operation):
-    adapter, selected = _load(os.getenv("CHUNKPROCESSING_LIB"))
+    _, selected = _load(os.getenv("CHUNKPROCESSING_LIB"))
     if selected is None:
         if selection == "require":
             raise RuntimeError("ChunkProcessing binding or library unavailable")
         _logger.debug("%s fallback: ChunkProcessing unavailable", operation)
         return None
-    if getattr(adapter, "API_REVISION", None) == 1:
-        return selected
-    return _LegacyBackend(adapter, selected)
-
-
-def _large_box(plan):
-    # Older plans enumerate every offset. Preserve their measured crossover
-    # only for matched legacy installations without separable rectangles.
-    fp = plan["footprint"]
-    if fp is None:
-        return math.prod(map(int, plan["size"])) > 125
-    return fp.size > 125 and fp.all()
-
-
-@lru_cache(maxsize=1)
-def _mixed_gaussian(call, lib):
-    # The ordered line ABI and the axes keyword were introduced together.
-    # An older adapter can load a newer library and still reject mixed pairs.
-    return (
-        all(
-            hasattr(lib, f"cp_v1_gaussian_lines_{src}_{dst}")
-            for src in ("u8", "u16")
-            for dst in ("f32", "f64")
-        )
-        and "axes" in inspect.signature(call).parameters
-    )
+    return selected
 
 
 def _dispatch(
@@ -316,67 +124,28 @@ def _dispatch(
     plan=None,
     dtype=None,
     limit=None,
-    revision2=False,
     **kwargs,
 ):
     binding = _binding(selection, operation)
     if binding is None:
         return NotImplemented
-    legacy = isinstance(binding, _LegacyBackend)
-    if legacy:
-        adapter = binding.adapter
-        if _integer64(src.dtype) and not _has_integer64(adapter, src.dtype):
-            return _unsupported(selection, operation)
-        if revision2 and not _has_round_two(adapter):
-            return _unsupported(selection, operation)
-        if (
-            operation == "gaussian_derivative" or (plan and "structure" in plan)
-        ) and not _has_extensions(adapter):
-            return _unsupported(selection, operation)
-        if not hasattr(adapter, "label_into") and (
-            "axes" in kwargs or (plan and "axes" in plan)
-        ):
-            return _unsupported(selection, operation)
     if plan is not None:
-        if (
-            selection == "auto"
-            and operation != "median"
-            and legacy
-            and not _has_analysis_api(adapter)
-            and _large_box(plan)
-        ):
-            _logger.debug("%s fallback: legacy dense plan", operation)
-            return NotImplemented
         name = "median_plan" if operation == "median" else "grey_plan"
-    elif operation == "gaussian":
-        # The older explicit-handle adapter supports reflection only.
-        name = "gaussian_into" if "mode" in kwargs else "gaussian_zyx_into"
     elif operation == "sobel":
         name = "sobel_magnitude_into"
     else:
         name = operation + "_into"
-    call = getattr(binding, name, None) if legacy else getattr(binding, name)
-    if call is None:
-        return _unsupported(selection, operation)
-    if (
-        operation == "gaussian_derivative"
-        and dtype.kind in "iu"
-        and legacy
-        and not _has_buffer_api(adapter)
-    ):
-        return _unsupported(selection, operation)
+    call = getattr(binding, name)
 
     if src.dtype.kind == "f" and operation != "threshold":
         options = plan if plan is not None else kwargs
-        buffers = not legacy or _has_buffer_api(adapter)
         flat = plan is not None and "structure" not in plan
         cval = options.get("cval")
         smoothing = operation == "gaussian" and not any(kwargs.get("order", ()))
-        if smoothing and (not legacy or hasattr(adapter, "_needs_propagation")):
-            # The binding added auto without changing the ABI or signature.
-            # Let it choose once, including any necessary bounds scan.
+        if smoothing:
+            # Let the binding select the policy with at most one bounds scan.
             kwargs["policy"] = "auto"
-        elif buffers and (flat or operation in ("maximum", "minimum", "median")):
+        elif flat or operation in ("maximum", "minimum", "median"):
             # One rank call, including NaNs and signed zeros, without a scan.
             options["policy"] = "propagate"
         elif (
@@ -388,16 +157,13 @@ def _dispatch(
             )
             or not _compatible_values(src, operation, limit)
         ):
-            # Only older smoothing bindings need explicit policy selection.
-            if not (buffers and smoothing):
-                return _unsupported(selection, operation)
-            kwargs["policy"] = "propagate"
+            return _unsupported(selection, operation)
 
     if plan is not None:
         if "structure" in plan:
-            if src.dtype.kind in "iu" and (not legacy or _has_round_two(adapter)):
+            if src.dtype.kind in "iu":
                 plan["arithmetic"] = "wide"
-            elif src.dtype == np.uint32 or not _safe_heights(src, operation, plan):
+            elif not _safe_heights(src, plan):
                 return _unsupported(selection, operation)
         params = (src.dtype,) if operation == "median" else (operation, src.dtype)
         try:
@@ -411,26 +177,14 @@ def _dispatch(
 
     if dtype is None:
         dtype = np.bool_ if operation == "threshold" else src.dtype
-    elif (
-        legacy
-        and dtype != src.dtype
-        and not hasattr(adapter, "label_into")
-        and (
-            selection != "require"
-            or not _mixed_gaussian(getattr(adapter, name), binding.lib)
-        )
-    ):
-        return _unsupported(selection, operation)
     if operation == "sobel" and src.dtype.kind in "iu":
-        if legacy and not _has_round_two(adapter):
-            return _unsupported(selection, operation)
         dtype = np.sqrt.resolve_dtypes((src.dtype, None))[1]
         kwargs["directional"] = "wide"
     # Allocate only after confirming the requested dtype pair is supported.
     if not isinstance(out, np.ndarray):
         out = np.empty(src.shape, dtype=dtype)
     dst = out
-    # General plans and Sobel need the true rank. Legacy fast paths use ZYX.
+    # General plans and Sobel need the true rank. Volume fast paths use ZYX.
     if (
         plan is None
         and operation not in ("threshold", "sobel")
@@ -491,6 +245,33 @@ def threshold(a, level):
     if level is None:
         return _unsupported(mode, "threshold")
     return _dispatch(mode, "threshold", a, level)
+
+
+def threshold_packed(a, level, *, out=None):
+    """Produce a packed UInt16 predicate for private whole-array mask chains."""
+    mode = backend()
+    if mode == "original":
+        return NotImplemented
+    if not (_dense(a) and a.dtype == np.uint16 and 1 <= a.ndim <= 4 and a.size):
+        return _unsupported(mode, "threshold_packed")
+    level = _threshold_level(a.dtype, level)
+    if level is None:
+        return _unsupported(mode, "threshold_packed")
+    binding = _binding(mode, "threshold_packed")
+    if binding is None:
+        return NotImplemented
+    if out is None:
+        out = binding.PackedMask.empty(a.shape)
+    elif (
+        type(out) is not binding.PackedMask
+        or out.shape != a.shape
+        or not out.words.flags.writeable
+        or np.shares_memory(a, out.words)
+    ):
+        return _unsupported(mode, "threshold_packed")
+    if binding.threshold_packed_into(a, level, out) is not out:
+        raise RuntimeError("ChunkProcessing returned an unexpected destination")
+    return out
 
 
 def _output_dtype(a, out):
@@ -591,8 +372,8 @@ def _rank_constant(dtype, value):
     return limits.min <= value <= limits.max and float(value).is_integer()
 
 
-def _safe_heights(src, operation, plan):
-    """Bound each vote before SciPy and Rust can disagree on integer overflow."""
+def _safe_heights(src, plan):
+    """Leave floating-point headroom for two passes and the top-hat difference."""
     heights = plan["structure"]
     if plan["footprint"] is not None:
         heights = heights[plan["footprint"]]
@@ -601,23 +382,7 @@ def _safe_heights(src, operation, plan):
     hmin, hmax = float(heights.min()), float(heights.max())
     if not (math.isfinite(hmin) and math.isfinite(hmax)):
         return False
-    if src.dtype.kind == "f":
-        # Leave headroom for two passes and the top-hat difference.
-        return max(abs(hmin), abs(hmax)) <= np.finfo(src.dtype).max / 8
-    limits = np.iinfo(src.dtype)
-    low, high = int(src.min()), int(src.max())
-    dilation = operation in ("dilation", "closing", "black_tophat")
-    for _ in range(1 if operation in ("erosion", "dilation") else 2):
-        if plan["mode"] == "constant":
-            low, high = min(low, float(plan["cval"])), max(high, float(plan["cval"]))
-        if dilation:
-            low, high = low + hmin, high + hmax
-        else:
-            low, high = low - hmax, high - hmin
-        if low < limits.min or high > limits.max:
-            return False
-        dilation = not dilation
-    return True
+    return max(abs(hmin), abs(hmax)) <= np.finfo(src.dtype).max / 8
 
 
 def neighborhood(operation, a, size, footprint, dask, kwargs):
@@ -770,7 +535,6 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
         plan=plan,
         limit=limit,
         dtype=dtype,
-        revision2=mixed or per_axis,
     )
 
 
@@ -896,9 +660,6 @@ def gaussian(a, sigma, dask, kwargs):
         )
     ):
         return _unsupported(selection, "gaussian")
-    revision2 = 6 in orders or (
-        dtype != a.dtype and (any(orders) or a.dtype not in (np.uint8, np.uint16))
-    )
     ordered = axes == tuple(sorted(axes))
     operation = "gaussian"
     limit = None
@@ -944,7 +705,6 @@ def gaussian(a, sigma, dask, kwargs):
             a,
             tuple(s if s > 1e-15 else 0 for s in sigmas),
             limit=limit,
-            revision2=revision2,
             dtype=dtype,
             out=kwargs.get("output"),
             radius=radius,
@@ -968,7 +728,6 @@ def gaussian(a, sigma, dask, kwargs):
         "gaussian",
         a,
         tuple(values),
-        revision2=revision2,
         dtype=dtype,
         out=kwargs.get("output"),
         radius=None if radius is None else tuple(radii),
@@ -994,9 +753,7 @@ def _analysis_binding(a, sigma, method, operation):
     binding = _binding(selection, operation)
     if binding is None:
         return NotImplemented
-    if (
-        isinstance(binding, _LegacyBackend) and not _has_analysis_api(binding.adapter)
-    ) or not _compatible_values(a, operation):
+    if not _compatible_values(a, operation):
         return _unsupported(selection, operation)
     return binding
 

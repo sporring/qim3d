@@ -22,17 +22,10 @@ def native_selection(monkeypatch):
 
 
 @pytest.fixture
-def public_api(native_selection):
-    return getattr(native_selection[0], "API_REVISION", None) == 1
-
-
-@pytest.fixture
-def native_abi(native_selection, public_api):
+def native_abi(native_selection):
     # Only instrumentation reaches through the public object to spy on ctypes.
     adapter, selected = native_selection
-    if public_api:
-        return adapter._native, selected._lib
-    return adapter, selected
+    return adapter._native, selected._lib
 
 
 def pytest_addoption(parser):

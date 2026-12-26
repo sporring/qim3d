@@ -155,7 +155,7 @@ def test_shared_fixtures(native):
         ({"mode": "constant", "cval": 0.0}, "zero"),
     ],
 )
-def test_median_boundary(native, options, boundary, public_api):
+def test_median_boundary(native, options, boundary):
     adapter, lib = native
     src = np.arange(1, 28, dtype=np.uint16).reshape(3, 3, 3)
     src.flags.writeable = False
@@ -163,7 +163,7 @@ def test_median_boundary(native, options, boundary, public_api):
     out = np.empty_like(src)
     with patch.object(adapter, "median_into", wraps=adapter.median_into) as call:
         assert filters.Median(3, output=out, **options)(src) is out
-        defaults = dict(scratch=None, policy="total") if public_api else {}
+        defaults = dict(scratch=None, policy="total")
         call.assert_called_once_with(lib, src, 1, out, mode=boundary, **defaults)
     np.testing.assert_array_equal(out, expected, strict=True)
     assert (out[0, 0, 0] == 0) == (boundary == "zero")
@@ -800,10 +800,6 @@ def test_mixed_gaussian(native, shape, src_type, dst_type, tol):
     src.flat[src.size // 2] = 1
     dst = np.empty(shape, dst_type)
     symbol = f"cp_v1_gaussian_lines_u{src.itemsize * 8}_f{dst.itemsize * 8}"
-    if not hasattr(lib, symbol):
-        with pytest.raises(NotImplementedError):
-            filters.gaussian(src, 1, output=dst)
-        return
     with patch.object(lib, symbol, wraps=getattr(lib, symbol)) as call:
         assert filters.Gaussian(1, output=dst)(src) is dst
         call.assert_called_once()
@@ -896,7 +892,7 @@ def test_auto_mixed_spatial_gaussian(native, monkeypatch):
     )
 
 
-def test_matched_loader(native, public_api):
+def test_matched_loader(native):
     from qim3d.filters import _chunkprocessing as cp
 
     adapter, _ = native
@@ -905,7 +901,7 @@ def test_matched_loader(native, public_api):
         patch.object(adapter, "load", side_effect=AssertionError("permissive load")),
     ):
         assert cp._load("incomplete") == (None, None)
-        expected = os.path.abspath("incomplete") if public_api else "incomplete"
+        expected = os.path.abspath("incomplete")
         loader.assert_called_once_with(expected)
 
 
@@ -976,30 +972,36 @@ def test_structured_morphology(native, dtype, monkeypatch):
 
 
 def test_extension_limits(native, monkeypatch):
-    from qim3d.filters import _chunkprocessing as cp
-
-    monkeypatch.setattr(cp, "_load", lambda path: native)
-    # Reproduce the former matched adapter's advertised capabilities.
-    monkeypatch.setattr(native[0], "ARRAY_FILTER_REVISION", 1, raising=False)
     from qim3d import morphology
 
     a = np.arange(3, dtype="u1").reshape(1, 1, 3)
     h = np.array([[[0, 4, 0]]])
-    for src in (a, a.astype("u4") + 100, a.astype(bool)):
-        monkeypatch.setenv("QIM3D_BACKEND", "require")
-        with pytest.raises(NotImplementedError):
-            morphology.erode(src, h.shape, structure=h)
-        monkeypatch.setenv("QIM3D_BACKEND", "auto")
-        expected = ndimage.grey_erosion(
-            src, footprint=np.ones(h.shape, bool), structure=h
-        )
-        np.testing.assert_array_equal(
-            morphology.erode(src, h.shape, structure=h), expected
-        )
+    # The center vote wins everywhere. Subtract in wide arithmetic and saturate.
+    for src in (a, a.astype("u4") + 100):
+        expected = np.maximum(0, src.astype("i8") - 4).astype(src.dtype)
+        for mode in ("require", "auto"):
+            monkeypatch.setenv("QIM3D_BACKEND", mode)
+            np.testing.assert_array_equal(
+                morphology.erode(src, h.shape, structure=h), expected, strict=True
+            )
+    mask = a.astype(bool)
+    np.testing.assert_array_equal(
+        morphology.erode(mask, h.shape, structure=h),
+        ndimage.grey_erosion(mask, footprint=np.ones(h.shape, bool), structure=h),
+    )
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    for src, order in [(a, 2), (a.astype(float), 6), (np.full(a.shape, np.inf), 3)]:
-        with pytest.raises(NotImplementedError):
-            filters.gaussian(src, 1, order=order)
+    with pytest.raises(NotImplementedError):
+        morphology.erode(mask, h.shape, structure=h)
+    for src, order in [(a, 2), (a.astype(float), 6)]:
+        np.testing.assert_allclose(
+            filters.gaussian(src, 1, order=order),
+            ndimage.gaussian_filter(src, 1, order=order),
+            atol=1e-10,
+            rtol=1e-10,
+            strict=True,
+        )
+    with pytest.raises(NotImplementedError):
+        filters.gaussian(np.full(a.shape, np.inf), 1, order=3)
 
 
 @pytest.mark.parametrize("dtype", ["i1", "u1", "i2", "u2", "i4", "u4"])
@@ -1108,14 +1110,12 @@ def test_integer_gaussian_float_output(native, dtype, dst, tol):
     )
 
 
-def test_revision_two_limits(native, monkeypatch):
-    from qim3d.filters import _chunkprocessing as cp
-
-    monkeypatch.setattr(cp, "_load", lambda path: native)
-    # Reproduce revision 2 before the integer destination extension.
-    monkeypatch.delattr(native[0], "gaussian_derivative_workspace_bytes", raising=False)
+def test_derivative_limits(native):
     src = np.arange(12, dtype="i2").reshape(3, 4)
-    for output, order in [(None, 1), (np.float32, 7), (np.float16, 1)]:
+    dst = np.empty_like(src)
+    assert filters.gaussian(src, 1, output=dst, order=1) is dst
+    np.testing.assert_array_equal(dst, np.zeros_like(src))
+    for output, order in [(np.float32, 7), (np.float16, 1)]:
         with pytest.raises(NotImplementedError):
             filters.gaussian(src, 1, output=output, order=order)
     with pytest.raises(NotImplementedError):

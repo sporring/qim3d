@@ -14,17 +14,24 @@ Dask scheduling model. No streaming interface is requested.
 
 ## Public Python interface
 
-The [0.1.0 PyPI wheels](CHUNKPROCESSING_ACCEPTANCE.md) match the Actions
-candidate at `a2dbb1c6`. The [optional extras](CHUNKPROCESSING_WHEEL.md)
-select the numerical package alone or include all three storage packages.
-Numerical dispatch, FFT plans and sampling validation use public API
-revision 1. Repeat consumer tests on the other platforms. qim3d
-[discovers each installed format](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery).
+The [current development build](CHUNKPROCESSING_WHEEL.md) supports
+packed masks. Ask upstream for a distinct version and API revision for
+the next release. Until then, the public `PackedMask` type distinguishes
+it from 0.1.0. Rust owns view, plane and histogram types and SIMD dispatch.
+Repeat consumer acceptance on Intel and AMD before making performance claims.
+qim3d [discovers each installed format](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery).
 The 0.1.0 storage bindings still expose their cached handles and bundled
 paths through private APIs. A public loader that verifies the selected
 asset would remove this dependency.
 
 ## Whole-array integration
+
+The [development verification](CHUNKPROCESSING_WHEEL.md#developer-verification-on-26-december-2026)
+uses ChunkProcessing `9ed4677`. The current adapter requires the matching
+public API and native exports. The older compatibility paths described in
+the historical results below have been retired.
+
+### Earlier Gaussian policy verification
 
 Verified qim3d `11244d6` plus this change against ChunkProcessing
 `cf0ed66` on macOS arm64. For matching Float32/64 Gaussian smoothing
@@ -32,7 +39,7 @@ the binding owns the [numerical policy](CHUNKPROCESSING_RESULTS.md#gaussian-prop
 Both auto and require pass `policy="auto"` and avoid qim3d image scans.
 Tests verify a single native scan on ordinary and exceptional images,
 zero scans on identity and decisive padding, and separate derivative
-eligibility. Older pairs keep their earlier behavior.
+eligibility.
 
 | Check | Result |
 |---|---|
@@ -270,8 +277,7 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
    the native asset. The [local 0.1.0 trial](CHUNKPROCESSING_WHEEL.md)
    passed on macOS arm64 without a source checkout or path override.
    Validate the remaining platform artifacts against API revision 1.
-   Keep the pre-revision compatibility path until older local installs
-   can be retired.
+   The current adapter has retired the pre-revision compatibility path.
 2. **Complete validation for the supported surface.** Eligible filters
    now normalize integer arguments, real masks and filter grid aliases.
    qim3d handles the size/footprint warning and common errors for axes,

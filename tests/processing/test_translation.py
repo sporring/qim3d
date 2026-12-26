@@ -104,7 +104,7 @@ def test_invalid(monkeypatch):
 
 
 def test_fallback(monkeypatch):
-    monkeypatch.setattr(cp, "_load", lambda path: pytest.fail("native probe"))
+    monkeypatch.setattr(cp, "_package", lambda development: pytest.fail("native probe"))
     a = np.zeros((3, 5, 7), np.float32)
     a[1, 2, 3] = 1
     for src in (
@@ -123,15 +123,12 @@ def test_fallback(monkeypatch):
             processing.estimate_translation(src, moved)
     monkeypatch.setenv("QIM3D_BACKEND", "original")
     assert processing.estimate_translation(a, a) == (0, 0, 0)
-    for pair, error in [
-        ((None, None), RuntimeError),
-        ((object(), object()), NotImplementedError),
-    ]:
-        monkeypatch.setattr(cp, "_load", lambda path: pair)
+    for module in (None, object()):
+        monkeypatch.setattr(cp, "_package", lambda development: module)
         monkeypatch.setenv("QIM3D_BACKEND", "auto")
         assert processing.estimate_translation(a, a) == (0, 0, 0)
         monkeypatch.setenv("QIM3D_BACKEND", "require")
-        with pytest.raises(error):
+        with pytest.raises(RuntimeError, match="unavailable"):
             processing.estimate_translation(a, a)
 
 
