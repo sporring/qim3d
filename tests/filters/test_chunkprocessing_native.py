@@ -7,7 +7,7 @@ import sys
 import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -156,15 +156,14 @@ def test_shared_fixtures(native):
     ],
 )
 def test_median_boundary(native, options, boundary):
-    adapter, lib = native
+    adapter, _ = native
     src = np.arange(1, 28, dtype=np.uint16).reshape(3, 3, 3)
     src.flags.writeable = False
     expected = ndimage.median_filter(src, 3, **options)
     out = np.empty_like(src)
-    with patch.object(adapter, "median_into", wraps=adapter.median_into) as call:
+    with patch.object(type(adapter), "median_into", wraps=adapter.median_into) as call:
         assert filters.Median(3, output=out, **options)(src) is out
-        defaults = dict(scratch=None, policy="total")
-        call.assert_called_once_with(lib, src, 1, out, mode=boundary, **defaults)
+        call.assert_called_once_with(src, 1, out, mode=boundary)
     np.testing.assert_array_equal(out, expected, strict=True)
     assert (out[0, 0, 0] == 0) == (boundary == "zero")
 
@@ -378,10 +377,10 @@ def test_2d_axes_and_padding(native):
     a = np.full((5, 7), 255, dtype=np.uint16)
     a[0, 0] = 7
     with patch.object(
-        adapter, "gaussian_zyx_into", wraps=adapter.gaussian_zyx_into
+        type(adapter), "gaussian_zyx_into", wraps=adapter.gaussian_zyx_into
     ) as call:
         result = filters.gaussian(a, (0.5, 1.5), radius=(1, 3))
-        assert call.call_args.args[2] == (0, 0.5, 1.5)
+        assert call.call_args.args[1] == (0, 0.5, 1.5)
         assert call.call_args.kwargs["radius"] == (0, 1, 3)
     expected = ndimage.gaussian_filter(a, (0.5, 1.5), radius=(1, 3))
     np.testing.assert_array_equal(result, expected, strict=True)
@@ -492,16 +491,19 @@ def test_integral_float_level(native):
 
 
 def test_incomplete_v1_library(native, monkeypatch, tmp_path):
-    adapter, _ = native
-
-    monkeypatch.setattr(
-        adapter, "load", lambda path: SimpleNamespace(cp_v1_threshold=object())
-    )
-    monkeypatch.setenv("CHUNKPROCESSING_LIB", str(tmp_path / "old-library"))
+    # Exercise the real package export check with a valid ABI but missing symbols.
+    lib = SimpleNamespace(cp_v1_abi=Mock(return_value=1), cp_v1_threshold=Mock())
+    loader = Mock(return_value=lib)
+    monkeypatch.setattr("ctypes.CDLL", loader)
+    path = tmp_path / "old-library"
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", str(path))
     a = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     out = np.zeros_like(a)
     with pytest.raises(RuntimeError, match="unavailable"):
         filters.minimum(a, 3, output=out)
+    loader.assert_called_once_with(str(path.resolve()))
+    lib.cp_v1_abi.assert_called_once()
+    lib.cp_v1_threshold.assert_not_called()
     assert not out.any()
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     assert filters.minimum(a, 3, output=out) is out
@@ -892,17 +894,15 @@ def test_auto_mixed_spatial_gaussian(native, monkeypatch):
     )
 
 
-def test_matched_loader(native):
+def test_matched_loader(native_selection):
     from qim3d.filters import _chunkprocessing as cp
 
-    adapter, _ = native
-    with (
-        patch.object(adapter, "load_matched", return_value=None) as loader,
-        patch.object(adapter, "load", side_effect=AssertionError("permissive load")),
-    ):
+    package, _ = native_selection
+    with patch.object(
+        package, "open_backend", side_effect=package.BackendUnavailableError("missing")
+    ) as loader:
         assert cp._load("incomplete") == (None, None)
-        expected = os.path.abspath("incomplete")
-        loader.assert_called_once_with(expected)
+        loader.assert_called_once_with("incomplete")
 
 
 @pytest.mark.parametrize("dtype,tol", [("f4", 2e-5), ("f8", 1e-10)])

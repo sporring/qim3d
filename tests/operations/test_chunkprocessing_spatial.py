@@ -288,7 +288,7 @@ def test_direct_shear(native, monkeypatch, volume):
         np, "linspace", lambda *args: pytest.fail("explicit coordinates")
     )
     with (
-        patch.object(adapter, "shear_plan", wraps=adapter.shear_plan) as plan,
+        patch.object(type(adapter), "shear_plan", wraps=adapter.shear_plan) as plan,
         patch.object(lib, "cp_v1_sample_u16", wraps=lib.cp_v1_sample_u16) as call,
     ):
         result = operations.shear3d(volume, 2, -3, 1, 2, -1, 3)

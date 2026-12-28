@@ -2,8 +2,9 @@
 
 ## Development installation
 
-The current target is [ChunkProcessing `ffe7c84`](https://github.com/sporring/ChunkProcessing/tree/ffe7c84db4302c331ff77c1953d0a59586cd4ee1)
-on `version-0.1.1`. Its numerical binding still advertises 0.1.0 and API
+The current target is [ChunkProcessing `01a8ad7`](https://github.com/sporring/ChunkProcessing/tree/01a8ad794b47de9c5374077342ff4f85b5a2065f)
+for the upcoming v0.2.0 release. The upstream branch is still named
+`version-0.1.1`. Its numerical binding still advertises 0.1.0 and API
 revision 1. The released wheel with the same version lacks `PackedMask`.
 The previous PyPI extras are removed until a distinct compatible release
 exists. Do not select a build by its filename alone.
@@ -49,6 +50,93 @@ python -m pip install --no-index --no-deps "$feed"/chunkprocessing*.whl
 QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1 QIM3D_TEST_TIFF=1 QIM3D_TEST_ZARR=1 QIM3D_TEST_HDF5=1 \
     python -m pytest tests --ignore=tests/utils/test_server.py --ignore=tests/utils/test_doi.py
 ```
+
+### v0.2.0 development verification
+
+On 27 December 2026 the manual workflow pin and the clean checkout both
+identified `01a8ad794b47de9c5374077342ff4f85b5a2065f`. The Python binding
+sources and C header were unchanged from `6702db2`. The Rust bridge now
+adapts the [new argument order](CHUNKPROCESSING.md#whole-array-python-migration).
+Two new tests lend equally sized output and scratch arrays for median
+and Euclidean distance so length checks alone cannot hide a swap.
+
+| Selection on macOS arm64, Python 3.12.16 | Passed |
+|---|---:|
+| Required source backend including buffers and translation | 332 |
+| Automatic source backend including translation | 438 |
+| Manual workflow selection run locally with TIFF, Zarr and HDF5 | 542 |
+| Installed numerical wheel, package, development, filter and buffer tests | 238 |
+
+These selections overlap. All four passed without skips. The
+[guarded subset](CHUNKPROCESSING_REMAINING.md#reproduce-the-current-guarded-subset)
+passed 134 tests in each mode with direct SciPy imports blocked.
+The offline source run passed 741 tests with 84 warnings. It excluded
+the server and DOI modules and skipped 13 wheel-only tests that passed
+in the installed environment. A separate run without ChunkProcessing
+passed 60 tests and skipped 75 native checks.
+
+We compared this build with the previous working-tree build in required
+mode. All 78 comparisons agreed across shapes 2×3×7, 3×5×63, 4×7×64,
+9×17×65, 11×19×129 and 32×64×64. Complete arrays matched byte for byte for threshold,
+minimum, maximum, median, Gaussian smoothing and derivatives, Sobel,
+distance, labeling, spline zoom and phase correlation. Component counts
+and bounding boxes matched exactly.
+
+The runner imported `bindings.python.chunkprocessing` from
+`../ChunkProcessing/bindings/python/chunkprocessing.py`. The loaded
+source library was `/private/tmp/qim-cp-next.mENTgUQh/target/release/libchunkprocessing_ffi.dylib`
+(SHA-256 `83faf40abfb1c00685e6b6344ea12ab65c619afb0b817bdf6aa3e3d725f4da0c`).
+The separately built wheel had SHA-256
+`7c50a5492333762b00650fad4c8ebbb5f7029547c25421d0830fe8cb8a8bebc1`.
+In a fresh environment with no overrides, Python imported
+`chunkprocessing/__init__.py` and loaded the adjacent `libchunkprocessing_ffi.dylib`
+from site-packages. Its bytes matched the wheel member exactly.
+
+### Whole-array migration verification on 27 December 2026
+
+This earlier trial tested qim3d based on `2d62cee` on macOS arm64,
+Python 3.12.16. At build start the ChunkProcessing checkout at `6702db2`
+had 83 tracked changes and two untracked files, including Rust changes
+to the complete-volume entry points. The Python binding files were
+identical to those in the commit.
+
+| Selection | Passed |
+|---|---:|
+| Required source backend including buffers and translation | 330 |
+| Automatic source backend including translation | 436 |
+| Manual workflow selection with all storage adapters, run locally | 540 |
+| Clean `6702db2` archive, numerical migration, filters, buffers, translation, analysis and spatial tests | 301 |
+| Installed numerical wheel, package, development, filter and buffer tests | 236 |
+
+These selections overlap. All five ran without skips. A separate run
+without ChunkProcessing passed 60 tests and skipped 73 opt-in checks.
+The broader offline source run passed 739 tests and skipped the 13
+wheel-only checks, which passed in the installed environment. It excluded
+the server and DOI modules and reported 84 warnings.
+The [source commands](CHUNKPROCESSING.md#local-reproduction-and-status)
+exercise the first two selections.
+
+The source process imported `bindings.python.chunkprocessing` from
+`../ChunkProcessing/bindings/python/chunkprocessing.py`. The selected
+library was `/private/tmp/qim-migration.lXqS4Fww/target/release/libchunkprocessing_ffi.dylib`
+(SHA-256 `6c92d51866d2f9670b41504dcec6a7d189fc67b68387841316545e79319a4c3f`).
+The SHA-256 of `git diff 6702db2 -- crates/chunkprocessing/src crates/chunkprocessing-ffi/src bindings/python`
+in ChunkProcessing was `e96a59912b59f9df61b2564f63e6146b3adbc639206c9a5747de20d97b772bfe`.
+The separate local wheel had SHA-256
+`dc94fec02e4581d060c8449083fedced272d12948ec0a63457d9afca1c30ed87`.
+Its isolated environment loaded `chunkprocessing/__init__.py` and the
+adjacent library from site-packages with no overrides. The loaded
+library matched its wheel member byte for byte.
+
+Two baseline tests patched the removed private loader. They now exercise
+public selection and an incomplete export set. No computational call used
+the four removed typed convenience methods. The Gaussian path now selects
+`gaussian_zyx_into` explicitly. On 11 × 17 × 67 inputs, threshold, minimum,
+maximum, median and Gaussian each made one native call and matched all
+Boolean or UInt16 samples. Float32 correlation made one call and differed
+from the Float64 reference by at most 7.35 × 10⁻⁸. Pointer and allocation
+checks passed. The new directional erosion anchor and repeated packed
+mask use do not change qim3d's public morphology.
 
 ### Packed binary source verification
 

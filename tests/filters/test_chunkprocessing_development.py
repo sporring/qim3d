@@ -244,3 +244,110 @@ def test_packed_morphology_revalidates_borrowed_tail(native_selection):
     with pytest.raises(ValueError):
         backend.packed_zonohedral_into(src, "dilate", 1, out, scratch=work)
     assert (out.words == 123).all() and (work.words == 456).all()
+
+
+@pytest.mark.parametrize("shape", [(0,), (3,), (19, 13, 65)])
+def test_whole_threshold(native_selection, shape):
+    _, backend = native_selection
+    src = np.resize(np.array([4, 5, 6], dtype="u2"), shape)
+    expected = src > 5
+    src.flags.writeable = False
+    before = src.copy()
+    guard = np.full(src.size + 2, 73, dtype="u1")
+    out = guard[1:-1].view(bool).reshape(shape)
+    with patch.object(
+        type(backend), "threshold_into", wraps=backend.threshold_into
+    ) as call:
+        result = filters.Threshold(5)(src)
+        call.assert_called_once_with(src, 5, result)
+        assert call.call_args.args[0] is src
+        assert call.call_args.args[2] is result
+    np.testing.assert_array_equal(result, expected, strict=True)
+    assert backend.threshold_into(src, 5, out) is out
+    np.testing.assert_array_equal(out.view("u1"), expected.astype("u1"), strict=True)
+    assert guard[0] == guard[-1] == 73
+    if src.size:
+        shared = before.view(bool).reshape(-1)[: src.size].reshape(shape)
+        with pytest.raises(ValueError, match="overlap"):
+            backend.threshold_into(before, 5, shared)
+    np.testing.assert_array_equal(src, before, strict=True)
+
+
+def test_reflected_zyx_volume(native_selection):
+    from scipy import ndimage
+
+    _, backend = native_selection
+    a = np.zeros((5, 7, 11), dtype="f8")
+    a[0, 0, -1] = 1
+    a.flags.writeable = False
+    sigma = (0.5, 1.0, 1.5)
+    dst = np.empty_like(a)
+    with patch.object(
+        type(backend), "gaussian_zyx_into", wraps=backend.gaussian_zyx_into
+    ) as call:
+        assert filters.Gaussian(sigma, output=dst)(a) is dst
+        call.assert_called_once()
+        src, scales, out = call.call_args.args
+        assert src is a and out is dst and scales == sigma
+        assert call.call_args.kwargs["policy"] == "auto"
+    np.testing.assert_allclose(
+        dst, ndimage.gaussian_filter(a, sigma, mode="reflect"), rtol=1e-12, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("operation", ["median", "edt"])
+def test_equal_length_workspace(native_selection, operation):
+    """A swapped output and scratch can pass both dtype and length checks."""
+    from scipy import ndimage
+
+    _, backend = native_selection
+    # A radius-one cube and a distance line of length nine each need 27 slots.
+    shape = (3, 3, 3) if operation == "median" else (3, 9)
+    src = (np.arange(27).reshape(shape) % 5).astype("f8")
+    src.flags.writeable = False
+    result = np.full(29, -11.0)
+    scratch = np.full(29, -22.0)
+    out = result[1:-1].reshape(shape)
+    work = scratch[1:-1]
+    if operation == "median":
+        expected = ndimage.median_filter(src, 3, mode="reflect")
+        actual = backend.median_into(src, 1, out, mode="reflect", scratch=work)
+    else:
+        expected = ndimage.distance_transform_edt(src)
+        actual = backend.edt_into(src, out, work)
+    assert actual is out
+    np.testing.assert_array_equal(out, expected, strict=True)
+    assert result[0] == result[-1] == -11
+    assert scratch[0] == scratch[-1] == -22
+
+
+def test_int32_unit_kernel(native_selection):
+    _, backend = native_selection
+    a = np.array([16777217, -16777217], "i4").reshape(1, 1, 2)
+    weights = np.ones((1, 1, 1), "f4")
+    for operation in (backend.correlate_into, backend.convolve_into):
+        out = np.empty_like(a)
+        assert operation(a, weights, out) is out
+        np.testing.assert_array_equal(out, a, strict=True)
+
+
+def test_packed_reflected_erosion(native_selection):
+    _, backend = native_selection
+    src = cp.threshold_packed(np.ones((3, 3, 3), "u2"), 0)
+    out = backend.PackedMask.empty(src.shape)
+    work = backend.PackedMask.empty(src.shape)
+    assert backend.packed_zonohedral_into(src, "erode", 1, out, scratch=work) is out
+    expected = np.zeros(src.shape, bool)
+    expected[1:, :2, 1:] = True
+    np.testing.assert_array_equal(
+        backend.unpack_mask_into(out, np.empty_like(expected)), expected, strict=True
+    )
+
+    a = np.zeros((9, 9, 71), "u2")
+    a[2:7, 2:7, 62:67] = 1
+    src = cp.threshold_packed(a, 0)
+    out = backend.PackedMask.empty(src.shape)
+    work = backend.PackedMask.empty(src.shape)
+    for op in ("open", "close"):
+        assert backend.packed_zonohedral_into(src, op, 1, out, scratch=work) is out
+        np.testing.assert_array_equal(out.words, src.words, strict=True)

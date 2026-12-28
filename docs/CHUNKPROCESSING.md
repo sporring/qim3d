@@ -2,14 +2,42 @@
 
 ## Development contract for the next release
 
-Target ChunkProcessing `ffe7c84db4302c331ff77c1953d0a59586cd4ee1`
-on `version-0.1.1`. Both the old release and the
+Target ChunkProcessing `01a8ad794b47de9c5374077342ff4f85b5a2065f`
+for the upcoming v0.2.0 release. Both the old release and the
 development module still report 0.1.0 and API revision 1. Until upstream
 increments the revision, require the public `PackedMask` type at import
 alongside API revision 1. Use `open_backend(path)` to check the complete
 native export set. Never mix private handles or emulate older operations.
 A mismatched module or library is unavailable before execution. Preserve
 `original`, `auto`, `require` and the existing per-format storage policies.
+
+### Whole-array Python migration
+
+Follow the [migration guide](https://github.com/sporring/ChunkProcessing/blob/01a8ad794b47de9c5374077342ff4f85b5a2065f/docs/MIGRATION.md).
+Use the backend returned by `open_backend(path)`. Keep `threshold_into`,
+`minimum_into`, `maximum_into` and `correlate_into` on complete arrays.
+Select `gaussian_zyx_into` explicitly for smoothing and the supported
+first partials, retaining reflection, radius, axis order and floating
+smoothing policy. Higher derivatives still use `gaussian_derivative_into`.
+The new direct stencils and zero-exterior tensor operation have different
+contracts. Keep the existing smoothed analysis, reflected Sobel and
+unsigned distance transform. Volume stretching resamples coordinates
+and does not use the Rust intensity stretch.
+
+The [v0.2.0 argument order](https://github.com/sporring/ChunkProcessing/blob/01a8ad794b47de9c5374077342ff4f85b5a2065f/spec/operations/argument-order.md)
+puts workspace before the destination inside Rust. The Python binding
+continues to accept `median_into(src, radius, out, scratch=work)`,
+`label_into(src, connectivity, labels, parents)`, `edt_into(mask, distances, work)`
+and `plan.forward_into(src, dst, work)`. Test median and distance with
+equal-length scratch and result buffers. Check the entire destination
+against the reference and the guard elements around both buffers.
+
+Require one native threshold call on empty, singleton and thick inputs,
+including ties. Check caller-owned output identity, unchanged guard bytes
+and overlap rejection. Check reflected Gaussian edges, Int32 unit weights
+above 2²⁴ and the corrected packed erosion anchor and opening/closing at
+a word boundary. Keep explicit windows outside qim3d. Test missing and
+incomplete libraries via public selection before any output write.
 
 Keep `filters.Threshold(level)(a)` on `threshold_into` with a final NumPy
 Boolean destination. The private whole-array experiment
@@ -476,11 +504,10 @@ specified scratch. Check unsupported options before allocation.
   typed SciPy directions and NumPy magnitude at absolute and relative
   tolerances of 1e-5 (Float32) or 1e-10 (Float64). Integer promotion is specified below.
 * `gaussian(volume, sigma, dask=False, chunks="auto", **kwargs)` and
-  `Gaussian` use `gaussian_zyx_into(lib, src, sigma, out, radius=radius, mode=mode, cval=cval)`
-  (the explicit-handle implementation of `gaussian_into`) for integer
-  and supported floating images. Accept scalars or one Python number per
-  selected axis, finite
-  nonnegative sigma and optional explicit integer radii. For custom
+  `Gaussian` use `backend.gaussian_zyx_into(src, sigma, out, radius=radius, mode=mode, cval=cval)`
+  for integer and supported floating images. Accept scalars or one Python
+  number per selected axis, finite nonnegative sigma and optional
+  explicit integer radii. For custom
   truncation compute floor(truncate × sigma + 0.5) on active axes.
   Explicit radius takes precedence. Preserve the requested pass order. Set unselected sigmas to zero.
   Skip axes at sigma ≤ 1e-15, preserve fresh output for identity and
@@ -518,8 +545,8 @@ axes need one plane, which is the size of the 2D image. Threshold retains
 its original rank.
 
 Current Float32/64 flat ranks and flat morphology use the propagating
-kernels directly. For matching Float32/64 smoothing on ChunkProcessing
-`cf0ed66`, pass `policy="auto"` to `gaussian_into` or its ZYX alias,
+kernels directly. For matching Float32/64 smoothing, pass
+`policy="auto"` to `gaussian_zyx_into`,
 including selected axes and mode sequences. Both qim3d auto and require
 use this numerical policy. Keep validation, pass order, public dtypes,
 output identity and the local identity shortcut. The binding selects
@@ -566,7 +593,7 @@ intermediate stores. Never cast either image just to qualify for dispatch.
 
 With matching line kernels and adapter, dispatch UInt8
 and UInt16 sources with a Float32 or Float64 destination to
-`gaussian_into` for at least one active smoothing axis. Use the same
+`gaussian_zyx_into` for at least one active smoothing axis. Use the same
 axes, modes, radii and truncation rules as same-type smoothing. Validate
 constant padding in destination precision. Preserve fractional values
 through each typed pass, using one scratch line of max(shape) output
@@ -702,7 +729,7 @@ shell. Use `python -B` or the environment variable below to prevent bytecode
 writes to the external checkout.
 
 ```sh
-python -m pytest -q tests/filters tests/morphology tests/operations tests/segmentation/test_segmentation.py tests/generate tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
+python -m pytest -q tests/filters tests/morphology tests/operations tests/segmentation/test_segmentation.py tests/generate tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py tests/processing/test_local_thickness.py tests/processing/test_translation.py
 cp_root="$(cd ../ChunkProcessing && pwd)"
 out="$(mktemp -d)"
 cargo build --manifest-path "$cp_root/Cargo.toml" --locked --release \
@@ -715,8 +742,8 @@ esac
 export CHUNKPROCESSING_LIB="$out/rust/release/$asset"
 export PYTHONPATH="$cp_root${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
-QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters tests/morphology tests/operations tests/segmentation/test_segmentation.py tests/generate tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
-QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test_chunkprocessing_native.py tests/filters/test_filters.py tests/morphology tests/operations/test_operations.py tests/operations/test_chunkprocessing_spatial.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py
+QIM3D_BACKEND=auto QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters tests/morphology tests/operations tests/segmentation/test_segmentation.py tests/generate tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py tests/processing/test_local_thickness.py tests/processing/test_translation.py
+QIM3D_BACKEND=require QIM3D_TEST_NATIVE=1 python -m pytest -q tests/filters/test_chunkprocessing_native.py tests/filters/test_filters.py tests/morphology tests/operations/test_operations.py tests/operations/test_chunkprocessing_spatial.py tests/processing/test_structure_tensor.py tests/processing/test_chunkprocessing_analysis.py tests/filters/test_chunkprocessing_development.py tests/segmentation/test_segmentation.py tests/processing/test_local_thickness.py tests/filters/test_chunkprocessing_buffers.py tests/processing/test_translation.py
 python -m scripts.benchmark_chunkprocessing > "$out/measurements.jsonl"
 ```
 

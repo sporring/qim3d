@@ -26,6 +26,14 @@ asset would remove this dependency.
 
 ## Whole-array integration
 
+The [v0.2.0 development checks](CHUNKPROCESSING_WHEEL.md#v020-development-verification)
+cover `01a8ad7`. Rust now puts output after workspace. Python retains
+its existing order, including for median, labeling, EDT and FFT plans.
+No new Python operation is needed for this migration.
+Keep the existing smoothed analysis, reflected
+boundary conditions and coordinate resampling. The direct stencil and
+intensity stretch APIs have different semantics.
+
 At `ffe7c84`, watershed and local thickness use
 [packed validation](CHUNKPROCESSING_RESULTS.md#packed-binary-validation)
 for eligible UInt16 inputs. Keep the current morphology routes until a

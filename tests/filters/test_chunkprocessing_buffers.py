@@ -27,7 +27,7 @@ def test_integer_derivative(native, dtype):
         radius=(1, 2, 3),
         mode=("nearest", "constant", "mirror"),
     )
-    size = adapter.gaussian_derivative_workspace_bytes(lib, src.shape, dtype, 1, **opts)
+    size = adapter.gaussian_derivative_workspace_bytes(src.shape, dtype, 1, **opts)
     # Force signed partials, even for an unsigned destination.
     expected = ndimage.gaussian_filter(src, 1, output=float, cval=-4, **opts)
     limits = np.iinfo(dtype)
@@ -206,8 +206,7 @@ def test_float64_gaussian_dispatch(native, monkeypatch, selection):
     ):
         src[2, 3, 64] = value
         modes = (mode,) * src.ndim if isinstance(mode, str) else mode
-        adapter.gaussian_into(
-            lib,
+        adapter.gaussian_zyx_into(
             src,
             1,
             expected,
@@ -243,11 +242,10 @@ def test_gaussian_auto_policy(native, monkeypatch, dtype, kind):
         (1, dict(axes=(1, 0), mode=("mirror", "nearest"), cval=-0.0), 1),
         (1, dict(axes=(1, 0), mode=("mirror", "constant"), cval=2), 1),
     ]:
-        # Both public names forward to the same explicit-handle implementation.
         name = "gaussian_zyx_into"
         with (
             patch.object(lib, scan, wraps=getattr(lib, scan)) as bounds,
-            patch.object(adapter, name, wraps=getattr(adapter, name)) as call,
+            patch.object(type(adapter), name, wraps=getattr(adapter, name)) as call,
         ):
             assert filters.gaussian(src, sigma, output=out, **opts) is out
             call.assert_called_once()

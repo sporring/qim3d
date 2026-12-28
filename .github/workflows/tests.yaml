@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: sporring/ChunkProcessing
-          ref: ffe7c84db4302c331ff77c1953d0a59586cd4ee1
+          ref: 01a8ad794b47de9c5374077342ff4f85b5a2065f
           path: build/ChunkProcessing
           persist-credentials: false
 

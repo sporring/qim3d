@@ -1,6 +1,9 @@
 """Installed numerical package acceptance. Run without a source checkout."""
 
 import os
+import shutil
+import subprocess
+import sys
 from importlib.metadata import distribution
 from pathlib import Path
 from unittest.mock import patch
@@ -59,9 +62,8 @@ def test_bundled_dispatch(package, monkeypatch):
 def test_bundled_tophat(package, monkeypatch):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     src = np.arange(105, dtype="u2").reshape(3, 5, 7)
-    with patch.object(
-        package._native, "grey_plan", wraps=package._native.grey_plan
-    ) as plan:
+    selected = package.open_backend()
+    with patch.object(type(selected), "grey_plan", wraps=selected.grey_plan) as plan:
         filters.tophat(src, radius=1)
         plan.assert_called_once()
 
@@ -130,11 +132,29 @@ def test_incompatible_package(package, monkeypatch):
 
 
 def test_previously_cached_external_library(package, tmp_path):
-    # A previous direct call to the package may have cached an override.
-    with patch.object(package, "_library") as loader:
-        loader.return_value._name = str(tmp_path / "external")
-        assert backend._load(None) == (package, package.open_backend())
-        loader.assert_not_called()
+    # Start with a fresh module cache and warm it through a real public call.
+    bundled = Path(package.open_backend()._lib._name)
+    external = shutil.copyfile(bundled, tmp_path / bundled.name)
+    script = """
+import os
+import numpy as np
+import chunkprocessing as cp
+from qim3d.filters import _chunkprocessing as backend
+
+src = np.array([4, 5, 6], dtype='u2')
+external = cp.open_backend()
+out = cp.threshold_into(src, 5, np.empty(src.shape, bool))
+np.testing.assert_array_equal(out, [False, False, True])
+del os.environ['CHUNKPROCESSING_LIB']
+package, selected = backend._load(None)
+assert package is cp and selected is cp.open_backend()
+assert selected is not external
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        env={**os.environ, "CHUNKPROCESSING_LIB": str(external)},
+        check=True,
+    )
 
 
 @pytest.fixture
@@ -206,8 +226,6 @@ def test_public_sampling_preflight(api, step):
 def test_relative_override_is_independent(api, tmp_path, monkeypatch):
     # The module's default may already be bound to the bundle. Each new
     # selection must still resolve a relative path against the current cwd.
-    import shutil
-
     bundled = api.open_backend()
     path = Path(bundled._lib._name)
     shutil.copyfile(path, tmp_path / path.name)

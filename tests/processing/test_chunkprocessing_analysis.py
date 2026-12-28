@@ -53,7 +53,7 @@ def test_derivatives(native, dtype, tol):
         np.testing.assert_allclose(component, expected, atol=tol, rtol=tol, strict=True)
 
 
-def test_hessian_eigensystem(native, native_abi):
+def test_hessian_eigensystem(native_abi):
     """Map centered ZYX Hessian components to upper-triangular XYZ fields."""
     adapter, _ = native_abi
     a = np.random.default_rng(42).standard_normal((13, 19, 23), dtype="f4")
@@ -62,7 +62,7 @@ def test_hessian_eigensystem(native, native_abi):
     h.flags.writeable = False
     fields = tuple(h[i] for i in (5, 4, 2, 3, 1, 0))
     out = np.empty((12, *a.shape), np.float32)
-    assert adapter.symmetric_eigensystem3_into(native, fields, out) is out
+    assert adapter.symmetric_eigensystem3_into(fields, out) is out
 
     # Solve independently in ZYX coordinates. Reverse the components of
     # each XYZ vector to check its direction in the original coordinates.

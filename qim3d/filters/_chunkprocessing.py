@@ -131,6 +131,8 @@ def _dispatch(
         return NotImplemented
     if plan is not None:
         name = "median_plan" if operation == "median" else "grey_plan"
+    elif operation == "gaussian":
+        name = "gaussian_zyx_into"
     elif operation == "sobel":
         name = "sobel_magnitude_into"
     else:

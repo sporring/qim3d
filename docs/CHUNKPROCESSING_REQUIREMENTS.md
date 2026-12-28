@@ -1,11 +1,12 @@
 # Python bindings and kernels requested from ChunkProcessing
 
-**For the ChunkProcessing development thread · 26 December 2026**
+**For the ChunkProcessing development thread · 27 December 2026**
 
-At `ffe7c84`, please assign the packed-mask development wheel a distinct
-version and increment the public API revision before release. It still
-shares both identifiers with 0.1.0 despite requiring additional native
-exports. qim3d currently checks for the public `PackedMask` type once per
+The [v0.2.0 development build](CHUNKPROCESSING_WHEEL.md#v020-development-verification)
+needs no additional numerical bindings. Please assign a distinct package
+version and increment the public API revision before release. At `01a8ad7`
+the development wheel still shares both identifiers with 0.1.0 despite
+requiring additional native exports. qim3d checks for `PackedMask` once per
 selection as a temporary distinction. Keep strict thresholding into NumPy
 bool alongside the explicit packed producers. Confirm that the old wheel
 and an incomplete native export set are rejected before writes.

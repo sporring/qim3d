@@ -24,8 +24,8 @@ def native_selection(monkeypatch):
 @pytest.fixture
 def native_abi(native_selection):
     # Only instrumentation reaches through the public object to spy on ctypes.
-    adapter, selected = native_selection
-    return adapter._native, selected._lib
+    _, selected = native_selection
+    return selected, selected._lib
 
 
 def pytest_addoption(parser):

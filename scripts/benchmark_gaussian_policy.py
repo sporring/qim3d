@@ -16,16 +16,16 @@ def measure(adapter, src, label, *, exceptional=False):
     routes = {
         "original": lambda: filters.gaussian(src, 1, output=out),
         "require": lambda: filters.gaussian(src, 1, output=out),
-        "binding-auto": lambda: adapter.gaussian_into(src, 1, out, policy="auto"),
-        "standard": lambda: adapter.gaussian_into(src, 1, out),
-        "propagate": lambda: adapter.gaussian_into(src, 1, out, policy="propagate"),
+        "binding-auto": lambda: adapter.gaussian_zyx_into(src, 1, out, policy="auto"),
+        "standard": lambda: adapter.gaussian_zyx_into(src, 1, out),
+        "propagate": lambda: adapter.gaussian_zyx_into(src, 1, out, policy="propagate"),
     }
     os.environ["QIM3D_BACKEND"] = "original"
     if exceptional:
         # Use the scalar traversal as an exact oracle, including signed zeros.
         del routes["standard"]
         expected = np.empty_like(src)
-        adapter.gaussian_into(
+        adapter.gaussian_zyx_into(
             src,
             1,
             expected,
