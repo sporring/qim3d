@@ -1,7 +1,7 @@
 """Contract checks for the development Python API and paired Rust library."""
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -10,17 +10,33 @@ from qim3d import filters
 from qim3d.filters import _chunkprocessing as cp
 
 
-def test_released_module_is_unavailable(monkeypatch):
+@pytest.mark.parametrize("features", [{}, {"PackedMask": object}])
+def test_revision_one_is_unavailable(monkeypatch, features):
     module = SimpleNamespace(
-        API_REVISION=1, open_backend=lambda path: pytest.fail("opened old package")
+        API_REVISION=1,
+        open_backend=lambda path: pytest.fail("opened old package"),
+        **features,
     )
     monkeypatch.setattr(cp, "_package", lambda development: module)
     src = np.arange(65, dtype="u2")
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(filters.Threshold(7)(src), src > 7)
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(RuntimeError, match="unavailable"):
+    with pytest.raises(RuntimeError, match="unavailable.*API revision 1.*2"):
         filters.Threshold(7)(src)
+
+
+@pytest.mark.parametrize("revision", [2, 3])
+def test_cumulative_revision_selection(monkeypatch, revision):
+    # No operation-specific attribute is needed to select the package.
+    selected = object()
+    module = SimpleNamespace(
+        API_REVISION=revision, open_backend=Mock(return_value=selected)
+    )
+    monkeypatch.setattr(cp, "_package", lambda development: module)
+    monkeypatch.setenv("CHUNKPROCESSING_LIB", "explicit")
+    assert cp._binding("require", "threshold") is selected
+    module.open_backend.assert_called_once_with("explicit")
 
 
 def test_packed_preflight(monkeypatch):
@@ -119,7 +135,7 @@ def test_binary_validation_host_paths(monkeypatch):
     assert cp.has_at_most_two_values(a[:0])
     assert cp.has_at_most_two_values(a > 0)
 
-    monkeypatch.setattr(cp, "_load", lambda path: (None, None))
+    monkeypatch.setattr(cp, "_load", lambda path, *, required: (None, None))
     assert not cp.has_at_most_two_values(a)
     monkeypatch.setenv("QIM3D_BACKEND", "require")
     with pytest.raises(RuntimeError, match="unavailable"):

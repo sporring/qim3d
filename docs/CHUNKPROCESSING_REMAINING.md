@@ -14,20 +14,21 @@ Dask scheduling model. No streaming interface is requested.
 
 ## Public Python interface
 
-The [current development build](CHUNKPROCESSING_WHEEL.md) supports
-packed masks. Ask upstream for a distinct version and API revision for
-the next release. Until then, the public `PackedMask` type distinguishes
-it from 0.1.0. Rust owns view, plane and histogram types and SIMD dispatch.
+The [current development build](CHUNKPROCESSING_WHEEL.md) ships as
+`0.2.0.dev1`. qim3d requires numerical API revision 2 or later and
+delegates native compatibility to `open_backend()`. The temporary
+packed-mask check has been retired. Rust owns view, plane and histogram
+types and SIMD dispatch.
 Repeat consumer acceptance on Intel and AMD before making performance claims.
 qim3d [discovers each installed format](CHUNKPROCESSING_STORAGE.md#independent-storage-discovery).
-The 0.1.0 storage bindings still expose their cached handles and bundled
+The storage bindings still expose their cached handles and bundled
 paths through private APIs. A public loader that verifies the selected
 asset would remove this dependency.
 
 ## Whole-array integration
 
 The [v0.2.0 development checks](CHUNKPROCESSING_WHEEL.md#v020-development-verification)
-cover `01a8ad7`. Rust now puts output after workspace. Python retains
+cover `2a69c82`. Rust now puts output after workspace. Python retains
 its existing order, including for median, labeling, EDT and FFT plans.
 No new Python operation is needed for this migration.
 Keep the existing smoothed analysis, reflected
@@ -288,8 +289,7 @@ NumPy Boolean destinations and StackProcessing’s storage conventions.
    fresh installed wheel on Linux, Windows and macOS with and without
    the native asset. The [local 0.1.0 trial](CHUNKPROCESSING_WHEEL.md)
    passed on macOS arm64 without a source checkout or path override.
-   Validate the remaining platform artifacts against API revision 1.
-   The current adapter has retired the pre-revision compatibility path.
+   Validate the remaining platform artifacts against numerical API revision 2.
 2. **Complete validation for the supported surface.** Eligible filters
    now normalize integer arguments, real masks and filter grid aliases.
    qim3d handles the size/footprint warning and common errors for axes,

@@ -86,8 +86,18 @@ You can install optional dependencies for specific features:
 
 ### Optional ChunkProcessing backend
 
-This branch uses the development build of [ChunkProcessing](https://github.com/sporring/ChunkProcessing/tree/01a8ad794b47de9c5374077342ff4f85b5a2065f).
-The published 0.1.0 numerical package lacks packed-mask support.
+This branch uses the development build of [ChunkProcessing](https://github.com/sporring/ChunkProcessing/tree/2a69c82ce9ac45e8e955796265f269d496dfb0e8).
+The numerical backend requires Python API revision 2 or later.
+To install a local development wheel, point pip to the directory
+containing the wheel for your platform.
+
+```sh
+python -m pip install --no-index --find-links ../ChunkProcessing/target/revision/feed chunkprocessing==0.2.0.dev1
+```
+
+Leave `CHUNKPROCESSING_LIB` unset to use the bundled library.
+A stale override takes precedence over the wheel.
+
 With the two repositories side by side, stable Rust and the dependencies
 of this qim3d checkout installed, run from the qim3d root.
 

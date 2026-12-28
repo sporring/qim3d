@@ -9,6 +9,8 @@ import numpy as np
 
 _logger = logging.getLogger(__name__)
 
+_MIN_API_REVISION = 2
+
 # Guard derivatives and constants that require headroom for accumulation.
 _GAUSSIAN_LIMIT = np.finfo(np.float64).max / 4
 
@@ -43,19 +45,22 @@ def _package(development):
     return chunkprocessing
 
 
-def _load(path):
+def _load(path, *, required=False):
     package = _package(path is not None)
-    # The packed-mask development snapshot still shares version 0.1.0 and
-    # API revision 1 with the released wheel. Check one public type at selection.
-    if getattr(package, "API_REVISION", None) != 1 or not hasattr(
-        package, "PackedMask"
-    ):
+    revision = getattr(package, "API_REVISION", 0)
+    if revision < _MIN_API_REVISION:
+        if required and package is not None:
+            raise RuntimeError(
+                f"ChunkProcessing unavailable: Python API revision {revision}, "
+                f"need >= {_MIN_API_REVISION}"
+            )
         return None, None
-    # ChunkProcessing caches successful selections by absolute path. Never
-    # cache a failed open or catch availability errors during execution.
+    # ChunkProcessing validates the native contract once per cached selection.
     try:
         return package, package.open_backend(path)
-    except package.BackendUnavailableError:
+    except package.BackendUnavailableError as exc:
+        if required:
+            raise RuntimeError(f"ChunkProcessing unavailable: {exc}") from exc
         return None, None
 
 
@@ -106,7 +111,9 @@ def _unsupported(selection, operation):
 
 
 def _binding(selection, operation):
-    _, selected = _load(os.getenv("CHUNKPROCESSING_LIB"))
+    _, selected = _load(
+        os.getenv("CHUNKPROCESSING_LIB"), required=selection == "require"
+    )
     if selected is None:
         if selection == "require":
             raise RuntimeError("ChunkProcessing binding or library unavailable")

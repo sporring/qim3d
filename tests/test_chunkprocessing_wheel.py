@@ -31,7 +31,7 @@ def package(monkeypatch):
     )
     assert "CHUNKPROCESSING_LIB" not in os.environ
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    assert cp.API_REVISION == 1
+    assert cp.API_REVISION >= 2
     assert cp.PackedMask is cp.open_backend().PackedMask
     return cp
 
@@ -91,8 +91,9 @@ def test_missing_bundle(package, monkeypatch):
     with patch.object(
         package, "open_backend", side_effect=package.BackendUnavailableError("missing")
     ):
-        with pytest.raises(RuntimeError, match="unavailable"):
+        with pytest.raises(RuntimeError, match="unavailable.*missing") as exc:
             filters.maximum(src, 3, output=dst)
+        assert isinstance(exc.value.__cause__, package.BackendUnavailableError)
         assert (dst == 65535).all()
         monkeypatch.setenv("QIM3D_BACKEND", "auto")
         assert filters.maximum(src, 3, output=dst) is dst
@@ -101,20 +102,33 @@ def test_missing_bundle(package, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("abi", [1, 99])
-def test_bad_exports_before_write(package, monkeypatch, tmp_path, abi):
+@pytest.mark.parametrize(
+    "abi,revision,reason",
+    [
+        (99, 2, "Native ABI 99"),
+        (1, None, "Missing cp_v1_api_revision"),
+        (1, 1, "Native API revision 1"),
+        (1, 2, "Missing required native export"),
+    ],
+)
+def test_bad_exports_before_write(
+    package, monkeypatch, tmp_path, abi, revision, reason
+):
     # Exercise the actual wheel's ABI and complete export checks without a compiler.
     from types import SimpleNamespace
     from unittest.mock import Mock
 
     bad = SimpleNamespace(cp_v1_abi=Mock(return_value=abi), cp_v1_threshold=Mock())
+    if revision is not None:
+        bad.cp_v1_api_revision = Mock(return_value=revision)
     path = tmp_path / "incompatible"
     monkeypatch.setenv("CHUNKPROCESSING_LIB", str(path))
     src = np.arange(105, dtype="u2").reshape(3, 5, 7)
     dst = np.full_like(src, 65535)
     with patch("ctypes.CDLL", return_value=bad):
-        with pytest.raises(RuntimeError, match="unavailable"):
+        with pytest.raises(RuntimeError, match=reason) as exc:
             filters.maximum(src, 3, output=dst)
+        assert isinstance(exc.value.__cause__, package.BackendUnavailableError)
         bad.cp_v1_abi.assert_called_once()
         bad.cp_v1_threshold.assert_not_called()
         assert (dst == 65535).all()
@@ -126,7 +140,7 @@ def test_bad_exports_before_write(package, monkeypatch, tmp_path, abi):
 
 
 def test_incompatible_package(package, monkeypatch):
-    monkeypatch.setattr(package, "API_REVISION", 2)
+    monkeypatch.setattr(package, "API_REVISION", 1)
     with patch.object(package, "open_backend", side_effect=AssertionError):
         assert backend._load(None) == (None, None)
 

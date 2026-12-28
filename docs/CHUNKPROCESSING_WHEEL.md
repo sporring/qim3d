@@ -2,12 +2,11 @@
 
 ## Development installation
 
-The current target is [ChunkProcessing `01a8ad7`](https://github.com/sporring/ChunkProcessing/tree/01a8ad794b47de9c5374077342ff4f85b5a2065f)
-for the upcoming v0.2.0 release. The upstream branch is still named
-`version-0.1.1`. Its numerical binding still advertises 0.1.0 and API
-revision 1. The released wheel with the same version lacks `PackedMask`.
-The previous PyPI extras are removed until a distinct compatible release
-exists. Do not select a build by its filename alone.
+The current target is [ChunkProcessing `2a69c82`](https://github.com/sporring/ChunkProcessing/tree/2a69c82ce9ac45e8e955796265f269d496dfb0e8),
+Python version `0.2.0.dev1`. qim3d requires numerical API revision 2 or
+later. ChunkProcessing checks its own native library on open. The
+published 0.1.0 numerical wheel and earlier development builds reporting
+revision 1 are ineligible, even if they provide packed masks.
 
 ### Run from source
 
@@ -39,19 +38,74 @@ For manual setup see the [numerical source build](CHUNKPROCESSING.md#local-repro
 
 ### Test locally built developer wheels
 
-In a fresh environment with qim3d and its test dependencies installed,
-point `feed` to an isolated directory
-containing **only** the four matching local wheels for this host. Leave
-`PYTHONPATH` and all library overrides unset. Install from local files
-to avoid resolving the identically versioned PyPI release.
+In a fresh environment, install qim3d itself and its test dependencies.
+The smoke test checks installed distribution metadata. Point `feed` to
+the local build directory with one wheel per package for this host.
+Leave `PYTHONPATH` and all library overrides unset. For the
+full storage suite, install all four wheels. Only the core wheel is
+needed for numerical operations.
 
 ```sh
-python -m pip install --no-index --no-deps "$feed"/chunkprocessing*.whl
+feed=../ChunkProcessing/target/revision/feed
+(cd "$feed" && shasum -a 256 -c SHA256SUMS)
+python -m pip install --no-index --no-deps "$feed"/chunkprocessing*-0.2.0.dev1-*.whl
 QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1 QIM3D_TEST_TIFF=1 QIM3D_TEST_ZARR=1 QIM3D_TEST_HDF5=1 \
     python -m pytest tests --ignore=tests/utils/test_server.py --ignore=tests/utils/test_doi.py
 ```
 
 ### v0.2.0 development verification
+
+#### API revision 2 · 28 December 2026
+
+Tested the clean ChunkProcessing checkout at `2a69c82` and the four local
+`0.2.0.dev1` wheels on macOS arm64 with Python 3.12.16. The feed's
+`REVISION` file says `local-working-tree`, so the wheel provenance is
+local. All checksums passed. Each installed native library matched the
+corresponding wheel member. The numerical wheel SHA-256 was
+`5a5f993e5b470399c5a13bd48882779e7f3e9546d60d26a547335c7e2b0556e6`.
+
+| Overlapping selections | Revision 1 passes | Revision 2 passes |
+|---|---:|---:|
+| Consumer prompt, require / auto | 399 / 399 | 402 / 402 |
+| Earlier source selections, require / auto | 332 / 438 | 335 / 441 |
+| Manual workflow with TIFF, Zarr and HDF5, run locally | 542 | 545 |
+| Installed wheel, development, native and buffer tests | 238 | 243 |
+| Direct SciPy imports blocked, require / auto | 134 / 134 | 134 / 134 |
+
+These selections ran without skips. The three added source cases cover
+revision 1 with packed masks and acceptance of revisions 2 and 3. The
+wheel tests distinguish two more native revision failure modes. Without
+ChunkProcessing, 63 tests passed and 75 opt-in checks skipped.
+
+With qim3d installed and all four local wheels enabled, the offline
+suite passed 759 tests with 84 warnings and no skips. It excluded the
+server and DOI modules. The installed-package smoke test also passed
+outside the source import path. Windows and Linux remain unverified.
+
+The loader resolved the threshold symbol to the following binaries.
+
+| Selection | Python module and loaded library | Library SHA-256 |
+|---|---|---|
+| Source | `../ChunkProcessing/bindings/python/chunkprocessing.py`, `/private/tmp/qim-api2.YfgEPWyh/target/release/libchunkprocessing_ffi.dylib` | `dca93654cb67bc2b11a9d835ab08d1b0d377cf1af6a3cfdfe0581ce9eb6bb4ef` |
+| Wheel | `chunkprocessing/__init__.py`, `/private/tmp/qim-api2.YfgEPWyh/venv/lib/python3.12/site-packages/chunkprocessing/libchunkprocessing_ffi.dylib` | `006c7189627afc27d788e10afd3a140e76e1416bfca44303449d9b0be6cb05a6` |
+
+Both builds matched all 78 results from the earlier revision 1 wheel
+using qim3d `f85577c` for the reference run. The two revision 2 libraries
+also agreed with independent coordinate and vote calculations on 540
+median and compound morphology cases. Integer Gaussian smoothing retained
+ZYX order and truncation after each pass across all five boundary modes.
+Repeated seven-vote median calls reused one loaded library and required
+14 bytes of pixel scratch. With a caller-owned 64 × 96 × 128 UInt16
+destination, peak traced allocations were 3,273 bytes or less.
+
+An actual revision 1 wheel with packed masks and a stale `f4dc423` native
+override both failed before writes in required mode. Automatic mode
+returned the reference result. Tests also simulate a future cumulative
+revision, an incorrect ABI, a low native revision, a missing revision
+query and an incomplete export set. Required mode preserves the loader's
+failure reason. Failed computations are never retried.
+
+#### Earlier revision 1 snapshot
 
 On 27 December 2026 the manual workflow pin and the clean checkout both
 identified `01a8ad794b47de9c5374077342ff4f85b5a2065f`. The Python binding

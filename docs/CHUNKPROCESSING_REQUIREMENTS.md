@@ -1,15 +1,13 @@
 # Python bindings and kernels requested from ChunkProcessing
 
-**For the ChunkProcessing development thread · 27 December 2026**
+**For the ChunkProcessing development thread · 28 December 2026**
 
 The [v0.2.0 development build](CHUNKPROCESSING_WHEEL.md#v020-development-verification)
-needs no additional numerical bindings. Please assign a distinct package
-version and increment the public API revision before release. At `01a8ad7`
-the development wheel still shares both identifiers with 0.1.0 despite
-requiring additional native exports. qim3d checks for `PackedMask` once per
-selection as a temporary distinction. Keep strict thresholding into NumPy
-bool alongside the explicit packed producers. Confirm that the old wheel
-and an incomplete native export set are rejected before writes.
+needs no additional numerical bindings. The versioning request was delivered
+at `2a69c82` in Python package `0.2.0.dev1`. qim3d accepts numerical API
+revision 2 or later. Keep native compatibility validation in `open_backend()`
+and preserve its failure diagnostics. Keep strict thresholding into NumPy
+bool alongside the explicit packed producers.
 
 The [packed binary check](CHUNKPROCESSING_RESULTS.md#packed-binary-validation)
 uses existing operations. A future low-priority `has_at_most_two_values(src) -> bool`
@@ -186,18 +184,18 @@ acceptance criteria for future builds.
    Invalid overrides, missing assets and incompatible exports must raise
    `BackendUnavailableError` at selection. A failed operation must never
    be retried. Keep the module default independent of later selections.
-2. Keep the static `API_REVISION = 1` contracts for dtype pairs, exact
+2. Keep the cumulative revision 2 contracts for dtype pairs, exact
    integer operations, Gaussian policy, propagation, widened arithmetic,
    FFT and tensor plans. No runtime capability query is requested. Document
-   incompatible changes under a new revision and provide the corresponding
+   incompatible changes under a separate compatibility boundary and provide the
    eligibility and ownership rules before qim3d opts in.
 3. `backend.validate_sampling_source(src)` returns the identical array or
    raises ValueError before any pixel reads. Preserve owner and byte-range
    validation for dense and positive-stride sampling without repacking.
 4. Continue allowing ABI instrumentation in development builds for pointer,
-   workspace and call-count checks. Production numerical calls on revision
-   1 require no private methods. The [public 0.1.0 packages](CHUNKPROCESSING_ACCEPTANCE.md)
-   now cover the numerical backend and all three optional formats.
+   workspace and call-count checks. Production numerical calls require no
+   private methods. The [public 0.1.0 trial](CHUNKPROCESSING_ACCEPTANCE.md)
+   covered the numerical backend and all three optional formats.
    Repeat the consumer checks on the remaining platforms.
 
 ### Existing buffer requirements
@@ -289,7 +287,7 @@ different numerical conventions available to other consumers. Please
 document deliberate differences even when no new variant is planned.
 
 1. **Delivered · Matching library.** qim3d calls `open_backend(path)`
-   for API revision 1. The loader validates and caches complete pairs. Only the
+   for API revision 2 or later. The loader validates and caches complete pairs. Only the
    archived adapters still need qim3d's manual export checks. Preserve
    rejection before allocation and never retry an execution failure.
 2. **Resolved · Threshold promotion.** The binding specifies source

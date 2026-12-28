@@ -492,17 +492,24 @@ def test_integral_float_level(native):
 
 def test_incomplete_v1_library(native, monkeypatch, tmp_path):
     # Exercise the real package export check with a valid ABI but missing symbols.
-    lib = SimpleNamespace(cp_v1_abi=Mock(return_value=1), cp_v1_threshold=Mock())
+    lib = SimpleNamespace(
+        cp_v1_abi=Mock(return_value=1),
+        cp_v1_api_revision=Mock(return_value=2),
+        cp_v1_threshold=Mock(),
+    )
     loader = Mock(return_value=lib)
     monkeypatch.setattr("ctypes.CDLL", loader)
     path = tmp_path / "old-library"
     monkeypatch.setenv("CHUNKPROCESSING_LIB", str(path))
     a = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     out = np.zeros_like(a)
-    with pytest.raises(RuntimeError, match="unavailable"):
+    with pytest.raises(
+        RuntimeError, match="unavailable.*Missing required native export"
+    ):
         filters.minimum(a, 3, output=out)
     loader.assert_called_once_with(str(path.resolve()))
     lib.cp_v1_abi.assert_called_once()
+    lib.cp_v1_api_revision.assert_called_once()
     lib.cp_v1_threshold.assert_not_called()
     assert not out.any()
     monkeypatch.setenv("QIM3D_BACKEND", "auto")

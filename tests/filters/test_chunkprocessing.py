@@ -50,7 +50,7 @@ def test_default_prefers_native(volume, monkeypatch):
     monkeypatch.setattr(
         _chunkprocessing,
         "_load",
-        lambda path: (None, SimpleNamespace(maximum_into=maximum_into)),
+        lambda path, *, required: (None, SimpleNamespace(maximum_into=maximum_into)),
     )
     np.testing.assert_array_equal(
         filters.maximum(volume, 3), ndimage.maximum_filter(volume, 3)
@@ -92,7 +92,7 @@ def test_native_failure_is_final(volume, monkeypatch):
     monkeypatch.setattr(
         _chunkprocessing,
         "_load",
-        lambda path: (None, SimpleNamespace(maximum_into=fail)),
+        lambda path, *, required: (None, SimpleNamespace(maximum_into=fail)),
     )
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     out = np.zeros_like(volume)

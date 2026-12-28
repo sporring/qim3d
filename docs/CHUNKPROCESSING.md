@@ -2,18 +2,22 @@
 
 ## Development contract for the next release
 
-Target ChunkProcessing `01a8ad794b47de9c5374077342ff4f85b5a2065f`
-for the upcoming v0.2.0 release. Both the old release and the
-development module still report 0.1.0 and API revision 1. Until upstream
-increments the revision, require the public `PackedMask` type at import
-alongside API revision 1. Use `open_backend(path)` to check the complete
-native export set. Never mix private handles or emulate older operations.
-A mismatched module or library is unavailable before execution. Preserve
-`original`, `auto`, `require` and the existing per-format storage policies.
+Target ChunkProcessing `2a69c82ce9ac45e8e955796265f269d496dfb0e8`
+(`0.2.0.dev1`). Require `getattr(package, "API_REVISION", 0) >= 2` for the
+Python numerical contract. Use `package.open_backend(path)` to select the
+library. ChunkProcessing checks the ABI, minimum native revision and
+required exports once per cached selection. It owns path resolution and
+the bundled library. Keep storage selection independent.
+
+`original` bypasses discovery. Before execution, `auto` falls back when
+the package is missing, too old or raises `BackendUnavailableError` on
+open. In `require` mode, report the incompatible Python revision or
+preserve the loader's diagnostic and exception chain. Never retry a
+failed computation, even if it raises the same exception as a failed open.
 
 ### Whole-array Python migration
 
-Follow the [migration guide](https://github.com/sporring/ChunkProcessing/blob/01a8ad794b47de9c5374077342ff4f85b5a2065f/docs/MIGRATION.md).
+Follow the [migration guide](https://github.com/sporring/ChunkProcessing/blob/2a69c82ce9ac45e8e955796265f269d496dfb0e8/docs/MIGRATION.md).
 Use the backend returned by `open_backend(path)`. Keep `threshold_into`,
 `minimum_into`, `maximum_into` and `correlate_into` on complete arrays.
 Select `gaussian_zyx_into` explicitly for smoothing and the supported
@@ -24,7 +28,7 @@ contracts. Keep the existing smoothed analysis, reflected Sobel and
 unsigned distance transform. Volume stretching resamples coordinates
 and does not use the Rust intensity stretch.
 
-The [v0.2.0 argument order](https://github.com/sporring/ChunkProcessing/blob/01a8ad794b47de9c5374077342ff4f85b5a2065f/spec/operations/argument-order.md)
+The [v0.2.0 argument order](https://github.com/sporring/ChunkProcessing/blob/2a69c82ce9ac45e8e955796265f269d496dfb0e8/spec/operations/argument-order.md)
 puts workspace before the destination inside Rust. The Python binding
 continues to accept `median_into(src, radius, out, scratch=work)`,
 `label_into(src, connectivity, labels, parents)`, `edt_into(mask, distances, work)`
@@ -226,10 +230,10 @@ Discover a matching numerical wheel lazily. Let the package resolve its
 bundled library unless `CHUNKPROCESSING_LIB` is set. That explicit path
 takes precedence even when invalid. For overrides prefer the development
 adapter if supplied on the Python path, otherwise use the installed
-adapter's `open_backend(path)`. Treat an unknown public revision or a
-`BackendUnavailableError` during selection as unavailable before allocating
-a result. Treat a plan
-constructor's ValueError as an unsupported argument before handing over
+adapter's `open_backend(path)`. Treat a missing or insufficient public
+revision or a `BackendUnavailableError` during selection as unavailable
+before allocating a result. Treat a plan constructor's ValueError as an
+unsupported argument before handing over
 image storage. Propagate allocation and execution exceptions,
 including native status errors. A failed operation may have written part of
 a supplied output. Discard it. Never retry. Verify actual ABI entry in tests
