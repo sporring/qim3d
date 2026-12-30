@@ -1,13 +1,29 @@
 # Python bindings and kernels requested from ChunkProcessing
 
-**For the ChunkProcessing development thread · 28 December 2026**
+**For the ChunkProcessing development thread · 30 December 2026**
 
 The [v0.2.0 development build](CHUNKPROCESSING_WHEEL.md#v020-development-verification)
 needs no additional numerical bindings. The versioning request was delivered
 at `2a69c82` in Python package `0.2.0.dev1`. qim3d accepts numerical API
-revision 2 or later. Keep native compatibility validation in `open_backend()`
+revision 11 or later. Keep native compatibility validation in `open_backend()`
 and preserve its failure diagnostics. Keep strict thresholding into NumPy
 bool alongside the explicit packed producers.
+
+### Planar follow-up · API revision 11
+
+The [consumer checks](CHUNKPROCESSING_WHEEL.md#v020-development-verification)
+found no blocking interface gaps. All reflected filter examples below
+show the boundary qim3d explicitly requests. Revision 11 defaults configurable
+filters to zero exterior. Keep reflected unnormalized Sobel and the sampled
+3D tensor plan separate from normalized Sobel and direct planar tensor fields.
+
+**P2 · Profile planar labeling on an idle host.** Compare `label_into`
+with reused UInt32 parents and the allocating qim3d call for 8², 32²,
+128² and non-square masks. Include all zero, all foreground and
+independent random foreground at 50%. Check both connectivities,
+row-major first occurrence and exact counts. Preserve caller ownership,
+the parent bound and zero-copy inputs. Our loaded-host results suggest
+checking the 128² uniform and random cases before adding any special case.
 
 The [packed binary check](CHUNKPROCESSING_RESULTS.md#packed-binary-validation)
 uses existing operations. A future low-priority `has_at_most_two_values(src) -> bool`
@@ -101,11 +117,10 @@ independently, allowing third-party packages to use SciPy.
 
 ## Floating-point eligibility and 2D storage
 
-No new 2D binding is required for these filters. qim3d borrows YX as
-1×Y×X without copying and skips Z for Gaussian. Preserve that option,
-including zero stride on the singleton axis and one XY scratch plane
-for two active Gaussian passes. For constant median, count votes on
-real singleton axes when requested, but omit the synthetic Z axis.
+Revision 11 accepts YX arrays directly. Preserve the rank of both YX and
+1×Y×X inputs, including zero stride on singleton axes and one XY scratch
+plane for two active Gaussian passes. For constant median, count votes on
+real singleton axes through the general plan.
 
 **Delivered · Floating bounds.** `float_bounds(src)` returns finite
 min/max plus nonfinite and negative-zero flags in one pass. The flags
@@ -122,7 +137,7 @@ bounds. qim3d will select them explicitly, even when they take longer.
 Apply the chosen rule at physical edges without assembling a padded
 image. Until an option is available, unsupported calls stay on SciPy.
 
-* **Delivered.** Keep `median_into(..., mode="reflect")`. qim3d selects
+* **Delivered.** Keep `median_into(..., boundary="reflect")`. qim3d selects
   it for the default and explicit reflection. The standalone `"zero"`
   option matches explicit constant zero on volumes without singleton
   axes. Size-three extrema already match reflection by clipping.
@@ -131,8 +146,8 @@ image. Until an option is available, unsupported calls stay on SciPy.
   including constant votes on singleton axes. The new whole-array Sobel
   gives reflected, unnormalized magnitude for integer and floating inputs.
 * **Delivered.** `gaussian_into(src, sigma, out, *, radius=None,
-  scratch=None, mode="reflect", cval=0)` supports reflect, nearest,
-  constant, mirror and wrap with typed ZYX passes. Keep those guarantees
+  scratch=None, boundary="reflect", cval=0)` supports reflect, nearest,
+  constant, mirror and periodic (SciPy wrap) with typed ZYX passes. Keep those guarantees
   for the delivered derivatives and per-axis mode sequences.
 * **Delivered · Geometry.** Preserve the zoom, sampling and affine modes below,
   especially constant exterior for slices and rotations, nearest for
@@ -258,7 +273,7 @@ threshold if further optimization is warranted. Retain all safety checks.
 threshold_into(src, level, out)
 maximum_into(src, out)
 minimum_into(src, out)
-median_into(src, radius, out, *, mode="zero", scratch=None)
+median_into(src, radius, out, *, boundary="zero", scratch=None)
 gaussian_into(src, sigma, out, *, radius=None, scratch=None)
 ```
 
@@ -287,7 +302,7 @@ different numerical conventions available to other consumers. Please
 document deliberate differences even when no new variant is planned.
 
 1. **Delivered · Matching library.** qim3d calls `open_backend(path)`
-   for API revision 2 or later. The loader validates and caches complete pairs. Only the
+   for API revision 11 or later. The loader validates and caches complete pairs. Only the
    archived adapters still need qim3d's manual export checks. Preserve
    rejection before allocation and never retry an execution failure.
 2. **Resolved · Threshold promotion.** The binding specifies source
@@ -320,7 +335,7 @@ document deliberate differences even when no new variant is planned.
    four negative zeros in Rust and four positive zeros in SciPy.
    Preserve scratch bounds and avoid scanning the image to select a path.
 5. **Resolved · Median singleton axes.** For UInt16 `[4,7,9]` of shape (1,1,3),
-   `median_into(src, 1, out, mode="zero")` gives `[4,7,7]` because it
+   `median_into(src, 1, out, boundary="zero")` gives `[4,7,7]` because it
    ignores singleton axes. SciPy size 3 with constant zero gives `[0,0,0]`.
    The new plan includes all real axes and returns the SciPy result.
    Keep both variants. Test one and two singleton axes,
@@ -465,8 +480,8 @@ On the benchmark mask the parent array added 1.50 MiB.
 ### Delivered plans and remaining work
 
 ```text
-median_plan(dtype, size=None, footprint=None, origin=0, mode="reflect", cval=0)
-grey_plan(kind, dtype, footprint=None, origin=0, mode="reflect", cval=0, *, size=None, axes=None, structure=None)
+median_plan(dtype, size=None, footprint=None, origin=0, boundary="reflect", cval=0)
+grey_plan(kind, dtype, footprint=None, origin=0, boundary="reflect", cval=0, *, size=None, axes=None, structure=None)
 ```
 
 Keep these whole-array plans for 2D and 3D Boolean, integer and floating
@@ -517,7 +532,7 @@ wrapping kernel gives [252,253,254]. For constant UInt32 100 and heights
 These differences are intentional under the proposed rule.
 
 **Delivered · Per-axis extrema.** Accept a mode per selected axis in
-`grey_plan("minimum" | "maximum", dtype, size=..., mode=..., axes=...)`
+`grey_plan("minimum" | "maximum", dtype, size=..., boundary=..., axes=...)`
 for separable rectangles. Use the existing supported YX/ZYX dtypes,
 caller destination and bounded line workspace. Compare shifted even
 supports on axes (2,0), nonzero cval, singleton and length-two axes
@@ -553,13 +568,13 @@ opposite ramps. This choice requires no SciPy probe.
 ### One Gaussian derivative destination (delivered)
 
 Preserve `gaussian_into(src, sigma, out, *, order=0, radius=None,
-scratch=None, mode="reflect", cval=0)` or an equivalent one-output
+scratch=None, boundary="reflect", cval=0)` or an equivalent one-output
 operation. Start with one first partial on native C-order Float32/64
 YX and ZYX arrays in nearest and reflect modes. Preserve derivative
 sign, repeated edge taps, per-axis sigma, explicit radii, typed ZYX
 intermediates and the sampled derivative definition.
 `gaussian_derivative_into(src, sigma, out, *, order, axes=None, radius=None,
-mode="reflect", cval=0, scratch=None)` now covers mixed orders 0–6 on
+boundary="reflect", cval=0, scratch=None)` now covers mixed orders 0–6 on
 Float32/64 with one typed line. Accept read-only sources and disjoint same-type
 outputs. Use the existing Gaussian workspace bound. Test signed ramps,
 impulses, physical edges and per-axis orders against SciPy within 2e-5
@@ -597,7 +612,7 @@ Keep the borrowed Float64 fields immutable and avoid additional image
 storage. Only the legacy qim3d route retains the correction.
 
 **Delivered · Regular shear without fields.** Keep
-`shear_plan(shape, dtype, shifts_zyx, order=1, mode="nearest")`.
+`shear_plan(shape, dtype, shifts_zyx, order=1, boundary="nearest")`.
 Use a 3×3 integer matrix indexed by displaced and driving axis, diagonal
 zero. Add the two NumPy linspace shifts in X,Y,Z order excluding the
 displaced axis, with exact endpoints and singleton start −shift. Accept
@@ -676,8 +691,11 @@ positive_stats(src, mask=None) -> (count, mean, centered_sum)
 
 The whole-array Python API now supplies `gradient_into` (sampled,
 three-point and extended five-point derivatives), `hessian_into` and
-`tensor_plan(dtype, sigma, rho, full=False, *, method="centered4")`.
-qim3d uses `method="gaussian"` for its explicit native structure tensor.
+`tensor_plan(dtype, sigma, rho, *, vectors="largest", method="centered4")`.
+qim3d selects `vectors="smallest"` or `"full"` with `method="gaussian"`.
+Keep accepting disjoint contiguous fields in descending eigenvalue order,
+including views with a reversed leading eigenpair axis. This allows
+ascending results in qim3d without a second output allocation.
 This keeps sampled nearest-edge derivatives. The five-point comparison
 runs privately. Preserve the existing shared smoothing and bounded
 workspace for centered methods. Keep the XYZ vector components and

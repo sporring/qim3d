@@ -1,6 +1,6 @@
 """Whole-volume analysis checks against independent derivatives and tensor fields."""
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -79,6 +79,46 @@ def test_hessian_eigensystem(native_abi):
     np.testing.assert_allclose(np.linalg.norm(vectors, axis=1), 1, atol=2e-6)
 
 
+@pytest.mark.parametrize("full", [False, True])
+def test_tensor_destinations(full):
+    src = np.zeros((2, 4, 5))
+    binding = Mock()
+    plan = binding.tensor_plan.return_value
+    plan.apply_into.side_effect = lambda a, values, vectors: (values, vectors)
+    with patch.object(cp, "_analysis_binding", return_value=binding):
+        values, vectors = cp.tensor(src, 1, 2, full=full, method="gaussian")
+    binding.tensor_plan.assert_called_once_with(
+        src.dtype, 1, 2, vectors="full" if full else "smallest", method="gaussian"
+    )
+    source, value_dst, vector_dst = plan.apply_into.call_args.args
+    assert source is src
+    assert values.flags.c_contiguous and values.flags.owndata
+    assert vectors.flags.c_contiguous and vectors.flags.owndata
+    assert value_dst.base is values and value_dst.strides == values[::-1].strides
+    if full:
+        assert (
+            vector_dst.base is vectors and vector_dst.strides == vectors[::-1].strides
+        )
+    else:
+        assert vector_dst is vectors
+
+
+def test_tensor_fiber_direction(native):
+    from qim3d.processing import structure_tensor
+
+    # A fiber along Z has the least variation in the last XYZ component.
+    _, y, x = np.indices((17, 21, 25), dtype=float)
+    src = np.exp(-((y - 10) ** 2 / 5 + (x - 12) ** 2 / 12))
+    values, direction = structure_tensor(src, 1, 2, base_noise=False)
+    spectrum, basis = structure_tensor(src, 1, 2, base_noise=False, smallest=False)
+    assert direction.shape == (3, *src.shape)
+    assert basis.shape == (3, 3, *src.shape)
+    np.testing.assert_allclose(spectrum, values)
+    assert np.all(np.diff(values[:, 8, 10, 12]) > 0)
+    for vector in (direction, basis[0]):
+        np.testing.assert_allclose(abs(vector[:, 8, 10, 12]), [0, 0, 1], atol=1e-10)
+
+
 @pytest.mark.parametrize("smallest", [True, False])
 @pytest.mark.parametrize("dtype,noise", [("f4", False), ("f8", False), ("u2", True)])
 def test_tensor(native, monkeypatch, smallest, dtype, noise):
@@ -95,7 +135,12 @@ def test_tensor(native, monkeypatch, smallest, dtype, noise):
         values, vectors = structure_tensor(a, **kwargs)
         call.assert_called_once()
         args = call.call_args.args
-        assert args[5:7] == (2 if smallest else 3, 1)
+        assert args[5:7] == (6 if smallest else 7, 1)
+        # Check the addresses that actually reached Rust, in descending order.
+        directions = vectors[None] if smallest else vectors[::-1]
+        fields = list(values[::-1])
+        fields.extend(component for direction in directions for component in direction)
+        assert list(args[9]) == [field.ctypes.data for field in fields]
         assert args[-1] == 5 * a.shape[1] * a.shape[2]
         if not noise:
             assert args[3] == a.ctypes.data

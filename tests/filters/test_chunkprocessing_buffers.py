@@ -25,9 +25,12 @@ def test_integer_derivative(native, dtype):
         axes=(2, 0, 1),
         order=(1, 0, 2),
         radius=(1, 2, 3),
-        mode=("nearest", "constant", "mirror"),
     )
-    size = adapter.gaussian_derivative_workspace_bytes(src.shape, dtype, 1, **opts)
+    modes = ("nearest", "constant", "mirror")
+    size = adapter.gaussian_derivative_workspace_bytes(
+        src.shape, dtype, 1, boundary=modes, **opts
+    )
+    opts["mode"] = modes
     # Force signed partials, even for an unsigned destination.
     expected = ndimage.gaussian_filter(src, 1, output=float, cval=-4, **opts)
     limits = np.iinfo(dtype)
@@ -210,7 +213,7 @@ def test_float64_gaussian_dispatch(native, monkeypatch, selection):
             src,
             1,
             expected,
-            mode=modes,
+            boundary=modes,
             cval=cval,
             policy="propagate",
             scratch=np.empty(max(src.shape)),

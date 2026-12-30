@@ -45,7 +45,7 @@ Use `qim3d[all]` for the optional deep-learning dependencies.
 
 ### Optional ChunkProcessing backend
 
-This branch targets the [ChunkProcessing development source](https://github.com/sporring/ChunkProcessing/tree/2a69c82ce9ac45e8e955796265f269d496dfb0e8).
+This branch targets the [ChunkProcessing development source](https://github.com/sporring/ChunkProcessing/tree/7942d177ed22b37108e43fc3a94e5846b8cb9742).
 With a matching checkout in `../ChunkProcessing` and stable Rust installed,
 run an existing script from the qim3d root using
 
@@ -55,7 +55,7 @@ uv run --locked --no-default-groups python -m scripts.run_chunkprocessing -- my_
 
 The runner builds the release library and selects the matching Python
 bindings for that process. Alternatively, install a matching developer
-wheel (`0.2.0.dev1`, numerical API revision 2) without Rust. The published
+wheel (`0.2.0.dev1`, numerical API revision 11 or later) without Rust. The published
 0.1.0 numerical wheel is too old for this branch.
 See the [development guide](docs/CHUNKPROCESSING_WHEEL.md) for storage,
 testing and local wheels.

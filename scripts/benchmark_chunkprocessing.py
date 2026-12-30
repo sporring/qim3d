@@ -94,9 +94,9 @@ def measure(operation, backend, reuse, shape):
             if operation == "correlate":
                 return cp.correlate_into(a, weights, dst)
             if operation == "gaussian":
-                return cp.gaussian_zyx_into(a, param, dst)
+                return cp.gaussian_zyx_into(a, param, dst, boundary="reflect")
             if operation == "median":
-                return cp.median_into(a, param // 2, dst, mode="reflect")
+                return cp.median_into(a, param // 2, dst, boundary="reflect")
             return getattr(cp, operation + "_into")(a, dst)
         if operation == "threshold":
             return threshold(a)

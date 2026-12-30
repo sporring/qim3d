@@ -11,9 +11,10 @@ from qim3d.filters import _chunkprocessing as cp
 
 
 @pytest.mark.parametrize("features", [{}, {"PackedMask": object}])
-def test_revision_one_is_unavailable(monkeypatch, features):
+@pytest.mark.parametrize("revision", [1, 2, 3, 4, 10])
+def test_stale_revision_is_unavailable(monkeypatch, features, revision):
     module = SimpleNamespace(
-        API_REVISION=1,
+        API_REVISION=revision,
         open_backend=lambda path: pytest.fail("opened old package"),
         **features,
     )
@@ -22,11 +23,13 @@ def test_revision_one_is_unavailable(monkeypatch, features):
     monkeypatch.setenv("QIM3D_BACKEND", "auto")
     np.testing.assert_array_equal(filters.Threshold(7)(src), src > 7)
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    with pytest.raises(RuntimeError, match="unavailable.*API revision 1.*2"):
+    with pytest.raises(
+        RuntimeError, match=rf"unavailable.*API revision {revision}.*11"
+    ):
         filters.Threshold(7)(src)
 
 
-@pytest.mark.parametrize("revision", [2, 3])
+@pytest.mark.parametrize("revision", [11, 12])
 def test_cumulative_revision_selection(monkeypatch, revision):
     # No operation-specific attribute is needed to select the package.
     selected = object()
@@ -122,6 +125,21 @@ def test_correlation_orientation(native_selection):
     out = np.empty_like(a)
     assert backend.correlate_into(a, weights, out) is out
     np.testing.assert_array_equal(out, expected, strict=True)
+    expected.fill(0)
+    expected[:-1, :, 1:] = a[1:, :, :-1]
+    assert backend.convolve_into(a, weights, out) is out
+    np.testing.assert_array_equal(out, expected, strict=True)
+
+
+@pytest.mark.parametrize("dtype", ["u1", "i1", "u2", "i2"])
+def test_integer_kernel_tie(native_selection, dtype):
+    _, backend = native_selection
+    src = np.full((2, 3, 5), 5, dtype)
+    weights = np.full((1, 1, 1), 0.1, "f4")
+    for operation in (backend.correlate_into, backend.convolve_into):
+        out = np.empty_like(src)
+        assert operation(src, weights, out) is out
+        np.testing.assert_array_equal(out, np.zeros_like(src), strict=True)
 
 
 def test_binary_validation_host_paths(monkeypatch):
@@ -327,7 +345,7 @@ def test_equal_length_workspace(native_selection, operation):
     work = scratch[1:-1]
     if operation == "median":
         expected = ndimage.median_filter(src, 3, mode="reflect")
-        actual = backend.median_into(src, 1, out, mode="reflect", scratch=work)
+        actual = backend.median_into(src, 1, out, boundary="reflect", scratch=work)
     else:
         expected = ndimage.distance_transform_edt(src)
         actual = backend.edt_into(src, out, work)

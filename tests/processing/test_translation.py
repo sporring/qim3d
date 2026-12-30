@@ -61,13 +61,14 @@ def test_mixed_precision(monkeypatch):
     assert processing.estimate_translation(moved, a) == (0, 2, 0)
 
 
-def test_correlation_field(mode):
+@pytest.mark.parametrize("shape", [(5, 4, 7), (5, 7), (4, 8), (1, 7), (7, 1)])
+def test_correlation_field(mode, shape):
     from qim3d.processing._translation import _phase_correlation
 
     # Full double-precision spectrum with unrelated images, including phase.
-    a, b = np.random.default_rng(9).random((2, 5, 4, 7), dtype="f4")
+    a, b = np.random.default_rng(9).random((2, *shape), dtype="f4")
     cross = np.fft.fftn(a.astype(float)) * np.conj(np.fft.fftn(b.astype(float)))
-    cross[0, 0, 0] = 0
+    cross.flat[0] = 0
     expected = np.fft.ifftn(cross / np.maximum(np.abs(cross), 1e-12)).real
     actual = _phase_correlation(a, b)
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)

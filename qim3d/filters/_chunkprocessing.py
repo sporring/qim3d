@@ -9,7 +9,7 @@ import numpy as np
 
 _logger = logging.getLogger(__name__)
 
-_MIN_API_REVISION = 2
+_MIN_API_REVISION = 11
 
 # Guard derivatives and constants that require headroom for accumulation.
 _GAUSSIAN_LIMIT = np.finfo(np.float64).max / 4
@@ -192,21 +192,12 @@ def _dispatch(
     # Allocate only after confirming the requested dtype pair is supported.
     if not isinstance(out, np.ndarray):
         out = np.empty(src.shape, dtype=dtype)
-    dst = out
-    # General plans and Sobel need the true rank. Volume fast paths use ZYX.
-    if (
-        plan is None
-        and operation not in ("threshold", "sobel")
-        and src.ndim == 2
-        and "axes" not in kwargs
-    ):
-        src, dst = src[None], out[None]
     # Errors can indicate a partial write. Never retry a native call.
     if plan is not None:
-        result = prepared.apply_into(src, dst)
+        result = prepared.apply_into(src, out)
     else:
-        result = call(src, *args, dst, **kwargs)
-    if result is not dst:
+        result = call(src, *args, out, **kwargs)
+    if result is not out:
         raise RuntimeError("ChunkProcessing returned an unexpected destination")
     _logger.debug("%s executed by ChunkProcessing", operation)
     return out
@@ -358,6 +349,13 @@ def _filter_mode(mode):
     if type(mode) in (tuple, list):
         return tuple(_FILTER_ALIASES.get(m, m) if type(m) is str else m for m in mode)
     return _FILTER_ALIASES.get(mode, mode) if type(mode) is str else mode
+
+
+def _native_boundary(mode):
+    # Translate only validated filter modes. Sampling has different wrap rules.
+    if isinstance(mode, tuple):
+        return tuple(_native_boundary(m) for m in mode)
+    return "periodic" if mode == "wrap" else mode
 
 
 def _integer(value):
@@ -518,7 +516,7 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
                 a,
                 size // 2,
                 out=out,
-                mode="zero" if boundary == "constant" else "reflect",
+                boundary="zero" if boundary == "constant" else "reflect",
             )
 
     # Only the centered, same-dtype volume calls above accept 64-bit pixels.
@@ -553,7 +551,13 @@ def neighborhood(operation, a, size, footprint, dask, kwargs):
             return _unsupported(selection, operation)
         raise ValueError("invalid origin")
 
-    plan = dict(size=size, footprint=footprint, origin=origin, mode=boundary, cval=cval)
+    plan = dict(
+        size=size,
+        footprint=footprint,
+        origin=origin,
+        boundary=_native_boundary(boundary),
+        cval=cval,
+    )
     if kwargs.get("axes") is not None:
         plan["axes"] = axes
     structure = kwargs.get("structure")
@@ -743,41 +747,20 @@ def gaussian(a, sigma, dask, kwargs):
     ):
         return _unsupported(selection, "gaussian")
 
-    if any(orders) or not ordered or type(boundary) is not str:
-        # Preserve pass order and per-axis parameters at the true image rank.
-        return _dispatch(
-            selection,
-            operation,
-            a,
-            tuple(s if s > 1e-15 else 0 for s in sigmas),
-            limit=limit,
-            dtype=dtype,
-            out=kwargs.get("output"),
-            radius=radius,
-            axes=axes,
-            order=orders,
-            mode=boundary,
-            cval=cval,
-        )
-
-    # Omit unselected axes, the synthetic Z of a 2D image and tiny sigmas.
-    values = [0, 0, 0]
-    radii = [0, 0, 0]
-    for i, axis in enumerate(axes):
-        j = axis + 3 - a.ndim
-        values[j] = sigmas[i] if sigmas[i] > 1e-15 else 0
-        if radius is not None:
-            radii[j] = radius[i]
-    options = {} if boundary == "reflect" else dict(mode=boundary, cval=cval)
+    # Keep the source rank and selected axis order. The binding defaults to zero.
     return _dispatch(
         selection,
-        "gaussian",
+        operation,
         a,
-        tuple(values),
+        tuple(s if s > 1e-15 else 0 for s in sigmas),
+        limit=limit,
         dtype=dtype,
         out=kwargs.get("output"),
-        radius=None if radius is None else tuple(radii),
-        **options,
+        radius=radius,
+        axes=axes,
+        order=orders,
+        boundary=_native_boundary(boundary),
+        cval=cval,
     )
 
 
@@ -818,9 +801,9 @@ def _derivatives(a, sigma, out, *, method, operation):
     ):
         return _unsupported(backend(), operation)
     if operation == "gradient":
-        result = binding.gradient_into(a, sigma, out, method=method, mode="nearest")
+        result = binding.gradient_into(a, sigma, out, method=method, boundary="nearest")
     else:
-        result = binding.hessian_into(a, sigma, out, mode="nearest")
+        result = binding.hessian_into(a, sigma, out, boundary="nearest")
     if result is not out:
         raise RuntimeError("ChunkProcessing returned an unexpected destination")
     return out
@@ -843,11 +826,16 @@ def tensor(a, sigma, rho, *, full, method):
         return NotImplemented
     if not (type(rho) in (int, float) and 0 <= rho < 2**60 and type(full) is bool):
         return _unsupported(backend(), "structure_tensor")
-    plan = binding.tensor_plan(a.dtype, sigma, rho, full=full, method=method)
+    plan = binding.tensor_plan(
+        a.dtype, sigma, rho, vectors="full" if full else "smallest", method=method
+    )
     values = np.empty((3, *a.shape), dtype=a.dtype)
     vectors = np.empty((3, *values.shape) if full else values.shape, dtype=a.dtype)
-    val, vec = plan.apply_into(a, values, vectors)
-    if val is not values or vec is not vectors:
+    # Native eigenpairs descend. Reverse only the eigenpair axis, never XYZ or ZYX.
+    value_dst = values[::-1]
+    vector_dst = vectors[::-1] if full else vectors
+    val, vec = plan.apply_into(a, value_dst, vector_dst)
+    if val is not value_dst or vec is not vector_dst:
         raise RuntimeError("ChunkProcessing returned unexpected tensor destinations")
     _logger.debug("structure_tensor executed by ChunkProcessing (%s)", method)
     return values, vectors

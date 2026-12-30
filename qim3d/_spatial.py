@@ -191,9 +191,9 @@ def zoom(input, zoom, order, mode="constant", grid_mode=False, prefilter=True):
             shape,
             input.dtype,
             order,
-            mode,
-            0,
-            grid_mode,
+            boundary=mode,
+            cval=0,
+            grid_mode=grid_mode,
             **_prefilter(order),
         )
         return _apply("zoom", input, plan)
@@ -253,7 +253,7 @@ def map_coordinates(src, coords, order, mode="constant", *, out=None):
             if out is None:
                 out = np.empty(coords.shape[1:], src.dtype)
             result = binding.sample_into(
-                src, coords, order, mode, 0, out, **_prefilter(order)
+                src, coords, order, boundary=mode, cval=0, out=out, **_prefilter(order)
             )
             return _result("map_coordinates", result, out)
         cp._unsupported(cp.backend(), "map_coordinates")
@@ -271,7 +271,7 @@ def stretch(src, shape, order):
         for n, m in zip(src.shape, shape)
     ):
         plan = binding.zoom_plan(
-            src.shape, shape, src.dtype, order, "nearest", **_prefilter(order)
+            src.shape, shape, src.dtype, order, boundary="nearest", **_prefilter(order)
         )
         return _apply("stretch", src, plan)
     coords = np.empty((3, *shape), np.float64)
@@ -289,5 +289,5 @@ def shear(src, shifts, order):
         return NotImplemented
     if any(abs(s) > 2**52 for row in shifts for s in row):
         return NotImplemented
-    plan = binding.shear_plan(src.shape, src.dtype, shifts, order, "nearest")
+    plan = binding.shear_plan(src.shape, src.dtype, shifts, order, boundary="nearest")
     return _apply("shear3d", src, plan)

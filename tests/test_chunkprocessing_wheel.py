@@ -31,7 +31,7 @@ def package(monkeypatch):
     )
     assert "CHUNKPROCESSING_LIB" not in os.environ
     monkeypatch.setenv("QIM3D_BACKEND", "require")
-    assert cp.API_REVISION >= 2
+    assert cp.API_REVISION >= 11
     assert cp.PackedMask is cp.open_backend().PackedMask
     return cp
 
@@ -105,10 +105,14 @@ def test_missing_bundle(package, monkeypatch):
 @pytest.mark.parametrize(
     "abi,revision,reason",
     [
-        (99, 2, "Native ABI 99"),
-        (1, None, "Missing cp_v1_api_revision"),
-        (1, 1, "Native API revision 1"),
-        (1, 2, "Missing required native export"),
+        (99, 11, "Native ABI 99"),
+        (1, 2, "Native ABI 1"),
+        (2, 4, "Native ABI 2"),
+        (3, None, "Missing cp_v1_api_revision"),
+        (3, 1, "Native API revision 1"),
+        (3, 3, "Native API revision 3"),
+        (3, 10, "Native API revision 10"),
+        (3, 11, "Missing required native export"),
     ],
 )
 def test_bad_exports_before_write(

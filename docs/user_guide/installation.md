@@ -86,13 +86,15 @@ You can install optional dependencies for specific features:
 
 ### Optional ChunkProcessing backend
 
-This branch uses the development build of [ChunkProcessing](https://github.com/sporring/ChunkProcessing/tree/2a69c82ce9ac45e8e955796265f269d496dfb0e8).
-The numerical backend requires Python API revision 2 or later.
+This branch uses the development build of [ChunkProcessing](https://github.com/sporring/ChunkProcessing/tree/7942d177ed22b37108e43fc3a94e5846b8cb9742).
+The numerical backend requires Python API revision 11 or later. Several
+development builds share the same package version, so check the revision.
 To install a local development wheel, point pip to the directory
 containing the wheel for your platform.
 
 ```sh
-python -m pip install --no-index --find-links ../ChunkProcessing/target/revision/feed chunkprocessing==0.2.0.dev1
+python -m pip install --no-index --find-links /path/to/feed chunkprocessing==0.2.0.dev1
+python -c "import chunkprocessing as cp; assert cp.API_REVISION >= 11; cp.open_backend()"
 ```
 
 Leave `CHUNKPROCESSING_LIB` unset to use the bundled library.

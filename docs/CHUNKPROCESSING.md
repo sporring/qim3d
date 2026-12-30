@@ -2,12 +2,16 @@
 
 ## Development contract for the next release
 
-Target ChunkProcessing `2a69c82ce9ac45e8e955796265f269d496dfb0e8`
-(`0.2.0.dev1`). Require `getattr(package, "API_REVISION", 0) >= 2` for the
+Target the ChunkProcessing development build (`0.2.0.dev1`).
+Require `getattr(package, "API_REVISION", 0) >= 11` for the
 Python numerical contract. Use `package.open_backend(path)` to select the
 library. ChunkProcessing checks the ABI, minimum native revision and
 required exports once per cached selection. It owns path resolution and
 the bundled library. Keep storage selection independent.
+
+Keep the public SciPy `mode` names. Pass `boundary=` to native filters
+and sampling. Translate filter `wrap` and `grid-wrap` to `periodic`,
+including per-axis sequences. Sampling keeps its own boundary rules.
 
 `original` bypasses discovery. Before execution, `auto` falls back when
 the package is missing, too old or raises `BackendUnavailableError` on
@@ -17,7 +21,7 @@ failed computation, even if it raises the same exception as a failed open.
 
 ### Whole-array Python migration
 
-Follow the [migration guide](https://github.com/sporring/ChunkProcessing/blob/2a69c82ce9ac45e8e955796265f269d496dfb0e8/docs/MIGRATION.md).
+See the [development verification](CHUNKPROCESSING_WHEEL.md#v020-development-verification).
 Use the backend returned by `open_backend(path)`. Keep `threshold_into`,
 `minimum_into`, `maximum_into` and `correlate_into` on complete arrays.
 Select `gaussian_zyx_into` explicitly for smoothing and the supported
@@ -129,7 +133,7 @@ These additions apply in auto and require. Original remains the control.
 
 * For matching 8/16/32-bit integer YX or ZYX Gaussian derivatives call
   `gaussian_derivative_into(lib, src, sigma, out, order=..., axes=...,
-  radius=..., mode=..., cval=...)`. Preserve pass order, orders 0–6, zero
+  radius=..., boundary=..., cval=...)`. Preserve pass order, orders 0–6, zero
   scale skips, finite padding and all five modes. Keep signed Float64
   intermediates and round once to nearest even with saturation. The
   binding queries `gaussian_derivative_workspace_bytes` and allocates
@@ -313,7 +317,7 @@ selection and symbol checks have been retired.
   The public blob rotation already specifies linear interpolation.
 * Keep the optimized first partial. For other positive derivative orders
   use `gaussian_derivative_into(lib, src, sigma, out, order=..., axes=...,
-  radius=..., mode=..., cval=...)` on matching Float32/64 images.
+  radius=..., boundary=..., cval=...)` on matching Float32/64 images.
   Allow orders 0–5 per selected axis, any requested pass order, all five
   Gaussian modes and skipped sigmas. Use a single typed scratch line.
   Compare normalized derivatives and splines at absolute and relative
@@ -414,7 +418,7 @@ Preserve execution errors without retry.
 |---|---|---|
 | `filters.Threshold(level)` | `threshold_into(src, level, mask)` | Rank 1–4 including empty. Strict greater than an in-range Python or NumPy integer. Exclude Boolean and floating levels. Write canonical Boolean bytes. |
 | `filters.minimum`, `maximum` and corresponding classes | `minimum_into(src, out)`, `maximum_into(src, out)` | Centered scalar size 3, reflect, all axes, no footprint. No image scratch. |
-| `filters.median` and class | `median_into(src, radius, out, mode=...)` | Existing centered odd scalar fast path (1–63), reflect or constant zero where no logical axis is singleton. One typed neighborhood of scratch over nonsingleton axes. |
+| `filters.median` and class | `median_into(src, radius, out, boundary=...)` | Existing centered odd scalar fast path (1–63), reflect or constant zero where no logical axis is singleton. One typed neighborhood of scratch over nonsingleton axes. |
 | Labeling and EDT | `label_into(src, connectivity, labels, parents)`, `edt_into(src, distances)` | Read nonzero directly, including negative values. Unchanged label capacity, parent workspace and Float64 distances with line scratch. |
 | Slicing and coordinate warps | `sample_into(src, coords, order, mode, 0, out)` | Finite Float64 coordinates with output rank 1–3. Orders 0 and 1, constant zero or nearest exterior. No prefilter or converted source. |
 
@@ -508,7 +512,7 @@ specified scratch. Check unsupported options before allocation.
   typed SciPy directions and NumPy magnitude at absolute and relative
   tolerances of 1e-5 (Float32) or 1e-10 (Float64). Integer promotion is specified below.
 * `gaussian(volume, sigma, dask=False, chunks="auto", **kwargs)` and
-  `Gaussian` use `backend.gaussian_zyx_into(src, sigma, out, radius=radius, mode=mode, cval=cval)`
+  `Gaussian` use `backend.gaussian_zyx_into(src, sigma, out, radius=radius, boundary=boundary, cval=cval)`
   for integer and supported floating images. Accept scalars or one Python
   number per selected axis, finite nonnegative sigma and optional
   explicit integer radii. For custom
@@ -540,13 +544,33 @@ unknown keywords with TypeError before loading the library.
 Keep Boolean results canonical, including logical true from noncanonical
 input bytes. No repacking or halo copies.
 
-For the direct 3D fast paths borrow YX through singleton-Z source and
-output views. General plans and Sobel receive the original rank. Return the original 2D destination. Extrema repeat the same plane
-and median ignores the extra axis. Set Gaussian Z sigma to zero and
-prepend zero to explicit YX radii. Filtering an artificial axis could
-change integer results and require an extra scratch plane. Two active
-axes need one plane, which is the size of the 2D image. Threshold retains
-its original rank.
+### Planar dispatch
+
+Pass whole YX images and destinations directly. Keep (1,Y,X) volumes
+three-dimensional. Gaussian scales, radii, axes and sampling coordinates
+follow array order. Always request the qim3d boundary, including explicit
+reflection when the binding defaults to zero. Two active Gaussian axes
+need at most one plane of pixel scratch. Preserve reflected, unnormalized
+`sobel_magnitude_into` for qim3d. A unit ramp has interior magnitude 8
+in YX and 32 in ZYX.
+
+Use the existing rank-aware `label_into`, `boxes_into`, `edt_into` and
+`sample_into` in the spatial adapter. The private phase correlation accepts
+`fft_plan((h, w), real=True)` with a packed (h,w//2+1) spectrum. Preserve
+the public 3D checks on translation, connected components, morphology and
+structure tensor. Do not silently substitute operators with different units
+or exterior rules.
+
+Check additional contracts through the selected backend before proposing
+public uses. For Float32 YX, `gradient2_into` returns XY fields and
+`hessian2_into` and `structure_tensor_into` return XX,XY,YY. The latter
+uses two (sigma,radius) pairs, zero exterior and caller scratch.
+`sobel2_into` normalizes and uses zero exterior. Stationary points use
+`critical_point_dtype(2)` with XY positions. Signed distance uses real
+opposite samples on YX and virtual background planes on ZYX. Planar
+`edit_into` includes border regions at the size limit. Exact disks use
+Euclidean offsets and zero exterior. Packed directional anchors can shift
+the footprint. Keep those semantics separate from reflected rank filters.
 
 Current Float32/64 flat ranks and flat morphology use the propagating
 kernels directly. For matching Float32/64 smoothing, pass
@@ -623,11 +647,11 @@ partial requires one destination. Allocating three components to discard
 two violates the memory contract. Use the private whole-gradient route
 for all three components, and the fused native plan for tensors.
 
-* `gradient_into(lib, src, sigma, out, method=..., mode="nearest")`
+* `gradient_into(src, sigma, out, method=..., boundary="nearest")`
   accepts the sampled derivative (`gaussian`), three-point differences
   after shared smoothing (`centered`) or five-point differences with
   extended smoothing (`centered4`). Output order is Z,Y,X.
-  `hessian_into(lib, src, sigma, out, mode="nearest")` uses centered
+  `hessian_into(src, sigma, out, boundary="nearest")` uses centered
   differences with ZZ,ZY,ZX,YY,YX,XX output. These are private adapter
   calls, with a matching dense Float32 or Float64 destination of shape
   (components,Z,Y,X). No new public functions.
@@ -636,8 +660,13 @@ for all three components, and the fused native plan for tensors.
   retains the reference solver in auto and original. Its handling of
   degenerate eigenspaces and the native solver's timing preclude a
   transparent switch. In require, use
-  `tensor_plan(lib, dtype, sigma, rho, full=not smallest, method="gaussian")`
-  then `apply_into(src, values, vectors)`. Explicit sampled derivatives
+  `binding.tensor_plan(dtype, sigma, rho, vectors="smallest" if smallest else "full", method="gaussian")`.
+  The native default selects the largest direction. The plan writes
+  descending eigenvalues, so pass `values[::-1]` and, for the full basis,
+  `vectors[::-1]` to `apply_into`. Pass the single XYZ vector unchanged.
+  Verify destination identity and return the original contiguous allocations.
+  Test both shapes on a fiber with known direction and verify each eigenpair
+  against the reference solver. Explicit sampled derivatives
   preserve the original nearest, truncate-4 convention. Compare the
   shared-smoothing alternatives privately. Keep qim3d's seeded noise,
   Float32 conversion for integers, Float64 promotion with noise, print

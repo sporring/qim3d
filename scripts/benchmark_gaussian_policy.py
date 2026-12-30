@@ -16,9 +16,13 @@ def measure(adapter, src, label, *, exceptional=False):
     routes = {
         "original": lambda: filters.gaussian(src, 1, output=out),
         "require": lambda: filters.gaussian(src, 1, output=out),
-        "binding-auto": lambda: adapter.gaussian_zyx_into(src, 1, out, policy="auto"),
-        "standard": lambda: adapter.gaussian_zyx_into(src, 1, out),
-        "propagate": lambda: adapter.gaussian_zyx_into(src, 1, out, policy="propagate"),
+        "binding-auto": lambda: adapter.gaussian_zyx_into(
+            src, 1, out, boundary="reflect", policy="auto"
+        ),
+        "standard": lambda: adapter.gaussian_zyx_into(src, 1, out, boundary="reflect"),
+        "propagate": lambda: adapter.gaussian_zyx_into(
+            src, 1, out, boundary="reflect", policy="propagate"
+        ),
     }
     os.environ["QIM3D_BACKEND"] = "original"
     if exceptional:
@@ -29,7 +33,7 @@ def measure(adapter, src, label, *, exceptional=False):
             src,
             1,
             expected,
-            mode=("reflect",) * 3,
+            boundary=("reflect",) * 3,
             policy="propagate",
             scratch=np.empty(max(src.shape)),
         )

@@ -163,7 +163,7 @@ def test_median_boundary(native, options, boundary):
     out = np.empty_like(src)
     with patch.object(type(adapter), "median_into", wraps=adapter.median_into) as call:
         assert filters.Median(3, output=out, **options)(src) is out
-        call.assert_called_once_with(src, 1, out, mode=boundary)
+        call.assert_called_once_with(src, 1, out, boundary=boundary)
     np.testing.assert_array_equal(out, expected, strict=True)
     assert (out[0, 0, 0] == 0) == (boundary == "zero")
 
@@ -372,7 +372,7 @@ def check_spatial_dispatch(lib, a, kind):
         )
 
 
-def test_2d_axes_and_padding(native):
+def test_2d_axes_and_boundary(native):
     adapter, _ = native
     a = np.full((5, 7), 255, dtype=np.uint16)
     a[0, 0] = 7
@@ -380,8 +380,11 @@ def test_2d_axes_and_padding(native):
         type(adapter), "gaussian_zyx_into", wraps=adapter.gaussian_zyx_into
     ) as call:
         result = filters.gaussian(a, (0.5, 1.5), radius=(1, 3))
-        assert call.call_args.args[1] == (0, 0.5, 1.5)
-        assert call.call_args.kwargs["radius"] == (0, 1, 3)
+        assert call.call_args.args[0] is a
+        assert call.call_args.args[1] == (0.5, 1.5)
+        assert call.call_args.args[2] is result
+        assert call.call_args.kwargs["boundary"] == "reflect"
+        assert call.call_args.kwargs["radius"] == (1, 3)
     expected = ndimage.gaussian_filter(a, (0.5, 1.5), radius=(1, 3))
     np.testing.assert_array_equal(result, expected, strict=True)
     np.testing.assert_array_equal(
@@ -490,11 +493,11 @@ def test_integral_float_level(native):
         assert op.threshold is level
 
 
-def test_incomplete_v1_library(native, monkeypatch, tmp_path):
+def test_incomplete_native_library(native, monkeypatch, tmp_path):
     # Exercise the real package export check with a valid ABI but missing symbols.
     lib = SimpleNamespace(
-        cp_v1_abi=Mock(return_value=1),
-        cp_v1_api_revision=Mock(return_value=2),
+        cp_v1_abi=Mock(return_value=3),
+        cp_v1_api_revision=Mock(return_value=11),
         cp_v1_threshold=Mock(),
     )
     loader = Mock(return_value=lib)

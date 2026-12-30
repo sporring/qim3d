@@ -30,7 +30,7 @@ def _validate_values(volume):
 
 def _cross_power(left, right):
     """Normalize the product, overwriting both private spectra."""
-    left[0, 0, 0] = right[0, 0, 0] = 0
+    left.flat[0] = right.flat[0] = 0
     np.conjugate(right, out=right)
     # Keep the more precise spectrum for mixed NumPy inputs.
     if left.itemsize < right.itemsize:
@@ -61,17 +61,18 @@ def _native_correlation(reference, moving, selection):
     if binding is None:
         return NotImplemented
 
-    d, h, w = reference.shape
     with binding.fft_plan(reference.shape, real=True) as plan:
         length = max(plan.workspace_len(), plan.workspace_len(True, consume=True))
         work = np.empty(length, np.float32)
-        left = np.empty((d, h, w // 2 + 1), np.complex64)
+        left = np.empty(
+            (*reference.shape[:-1], reference.shape[-1] // 2 + 1), np.complex64
+        )
         right = np.empty_like(left)
         for src, dst in ((reference, left), (moving, right)):
             if plan.forward_into(src, dst, work) is not dst:
                 raise RuntimeError("Unexpected FFT destination")
         _cross_power(left, right)
-        # The second packed spectrum has at least D*H*W real slots.
+        # The second packed spectrum has at least reference.size real slots.
         # Neither the correlation nor the consuming inverse aliases an input.
         out = (
             right.view(np.float32)
@@ -85,13 +86,15 @@ def _native_correlation(reference, moving, selection):
 
 
 def _phase_correlation(reference, moving):
+    if reference.ndim not in (2, 3) or reference.shape != moving.shape:
+        raise ValueError("Phase correlation requires matching YX or ZYX arrays")
     selection = cp.backend()
     if selection != "original":
         result = _native_correlation(reference, moving, selection)
         if result is not NotImplemented:
             return result
     spectrum = _cross_power(np.fft.rfftn(reference), np.fft.rfftn(moving))
-    return np.fft.irfftn(spectrum, s=reference.shape, axes=(0, 1, 2))
+    return np.fft.irfftn(spectrum, s=reference.shape, axes=tuple(range(reference.ndim)))
 
 
 def estimate_translation(

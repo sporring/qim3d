@@ -2,11 +2,10 @@
 
 ## Development installation
 
-The current target is [ChunkProcessing `2a69c82`](https://github.com/sporring/ChunkProcessing/tree/2a69c82ce9ac45e8e955796265f269d496dfb0e8),
-Python version `0.2.0.dev1`. qim3d requires numerical API revision 2 or
-later. ChunkProcessing checks its own native library on open. The
-published 0.1.0 numerical wheel and earlier development builds reporting
-revision 1 are ineligible, even if they provide packed masks.
+Use a ChunkProcessing development build with Python numerical API
+revision 11 or later. The version `0.2.0.dev1` also covers incompatible
+earlier builds. The binding validates its own native library on open.
+The current test target is [`7942d17`](https://github.com/sporring/ChunkProcessing/tree/7942d177ed22b37108e43fc3a94e5846b8cb9742).
 
 ### Run from source
 
@@ -46,14 +45,141 @@ full storage suite, install all four wheels. Only the core wheel is
 needed for numerical operations.
 
 ```sh
-feed=../ChunkProcessing/target/revision/feed
+feed=/path/to/matching/feed
 (cd "$feed" && shasum -a 256 -c SHA256SUMS)
 python -m pip install --no-index --no-deps "$feed"/chunkprocessing*-0.2.0.dev1-*.whl
+python -c "import chunkprocessing as cp; assert cp.API_REVISION >= 11; cp.open_backend()"
 QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1 QIM3D_TEST_TIFF=1 QIM3D_TEST_ZARR=1 QIM3D_TEST_HDF5=1 \
     python -m pytest tests --ignore=tests/utils/test_server.py --ignore=tests/utils/test_doi.py
 ```
 
 ### v0.2.0 development verification
+
+#### API revision 11 · 30 December 2026
+
+On macOS ARM64, Python 3.12.16, tested ChunkProcessing
+`7942d177ed22b37108e43fc3a94e5846b8cb9742` with ABI 3. The neighboring
+checkout contained ongoing benchmark work under `benchmarks/`. The
+wrapper and numerical crates matched the commit. The source runner
+and a locally packaged wheel both passed `open_backend()`. The loaded
+threshold symbol resolved to the following files. The installed library
+matched the wheel member.
+
+| Python module | Loaded library | Library SHA-256 |
+|---|---|---|
+| `../ChunkProcessing/bindings/python/chunkprocessing.py` | `/private/tmp/qim-planar.pm5V8NeK/target/release/libchunkprocessing_ffi.dylib` | `5d22a7e3535b6ffcfbd03c0b8b66fec961e9373cb0bd2d72694cb123bad515b5` |
+| `/private/tmp/qim-planar.pm5V8NeK/venv/lib/python3.12/site-packages/chunkprocessing/__init__.py` | `/private/tmp/qim-planar.pm5V8NeK/venv/lib/python3.12/site-packages/chunkprocessing/libchunkprocessing_ffi.dylib` | `afb4a08c509f3b86b1c6c48c965af497c8742ff515b8e252e0a45b6aeddc777d` |
+
+Before adaptation, 48 of the 413 numerical tests failed. The new zero
+exterior default affected Gaussian results and fast-path selection.
+The simulated incomplete library also needed the current ABI to reach
+export validation. All previous cases passed with explicit boundary
+selection and the updated compatibility checks. A real revision 4
+package and an ABI 2 library override were rejected before writes in
+require and fell back correctly in auto.
+
+The numerical suite passed **448 tests each in require and auto**.
+New cases cover 23 planar checks, eight private correlation fields
+and four stale package selections. The installed numerical wheel passed
+467 tests including package checks. The manual workflow selection with
+all storage libraries passed 591 tests locally. With direct SciPy imports
+blocked in qim3d, 134 checks passed in each mode. Without ChunkProcessing,
+124 passed and 324 opt-in cases skipped. All ten upstream planar tests
+passed. The source and wheel also agreed on the 540 additional
+rank and compound morphology cases. See the [planar contract](CHUNKPROCESSING.md#planar-dispatch)
+for differences from public qim3d operations.
+
+##### Warm planar measurements
+
+Run `python -m scripts.run_chunkprocessing -- -m scripts.benchmark_planar`.
+One worker on Apple silicon. **StackProcessing and ChunkProcessing were
+running concurrently.** Treat these as provisional timings. Each cell
+reports the median of three batch medians and their range in microseconds.
+Each batch discards two warm-ups and times seven calls. Backend order
+alternates. Every output is checked outside the timer.
+
+Inputs are 96 × 128 Float32 unless specified. The filters use size 3 or
+Gaussian σ = 1. Sampling interpolates at quarter-pixel offsets. Labeling
+and distance use a UInt8 mask with approximately half foreground.
+Uniform labeling uses four neighbors and the indicated square size.
+Scratch counts only temporary numerical arrays, excluding output,
+input, Python metadata, FFT plan tables and process RSS. Maximum, median,
+Gaussian and sampling reuse output. Sobel, labels and EDT allocate it.
+
+| qim3d operation | Original µs | Required native µs | Native scratch bytes |
+|---|---:|---:|---:|
+| Maximum | 191.79 (179.29–205.83) | 27.29 (25.46–29.00) | 0 |
+| Median | 1334.58 (1285.38–1372.29) | 932.67 (914.75–934.96) | 36 |
+| Gaussian | 109.25 (108.71–109.96) | 65.75 (64.08–92.88) | 49152 |
+| Reflected Sobel | 127.62 (126.58–128.29) | 56.54 (55.58–57.17) | 0 |
+| EDT | 614.00 (602.96–627.96) | 339.62 (330.67–342.88) | 3072 |
+| Linear sampling | 264.96 (248.92–266.54) | 193.29 (189.67–196.67) | 0 |
+| Random labels | 108.62 (106.21–290.04) | 166.08 (165.42–174.46) | 24580 |
+| 8² labels, all 0 | 16.33 (15.79–16.46) | 14.00 (13.96–14.54) | 132 |
+| 32² labels, all 0 | 18.79 (18.67–23.58) | 19.46 (19.29–41.79) | 2052 |
+| 128² labels, all 0 | 58.00 (57.71–59.17) | 91.96 (88.83–92.79) | 32772 |
+| 8² labels, all 1 | 16.12 (16.08–17.17) | 14.29 (14.00–16.79) | 132 |
+| 32² labels, all 1 | 20.71 (20.21–20.83) | 19.62 (19.38–20.25) | 2052 |
+| 128² labels, all 1 | 90.58 (90.46–90.75) | 105.29 (105.08–130.62) | 32772 |
+
+The following calls use the selected binding directly and reuse all
+destinations. Tensor smoothing and integration each use σ = 1 and
+radius 3. Editing clears components of at most four pixels. Signed
+distance uses a four-pixel band. FFT timings exclude planning and use
+one reusable buffer sized to the larger requirement.
+
+| Binding operation | Warm µs | Required scratch bytes |
+|---|---:|---:|
+| Gradient XY | 19.58 (18.96–20.83) | 0 |
+| Hessian XX, XY, YY | 29.38 (29.21–32.12) | 0 |
+| Normalized Sobel | 21.79 (21.71–22.25) | 0 |
+| Tensor fields | 220.00 (219.50–220.46) | 16384 |
+| Edit | 166.25 (165.58–170.17) | 122892 |
+| Signed distance | 599.08 (589.21–601.46) | 101376 |
+| Real FFT | 37.38 (37.25–38.33) | 13568 |
+| Preserving inverse | 38.67 (38.46–39.12) | 62976 |
+
+#### API revision 4 · 29 December 2026
+
+Tested the working tree at `acce3b061398794c94ebfb2a9b0111f4fe607f12`
+with uncommitted changes, ABI 2 and Python 3.12.16 on macOS ARM64.
+Both the source runner and the locally built numerical wheel used
+release builds. The loaded threshold symbol resolved to the following
+libraries. The installed binary matched the wheel member byte for byte.
+
+| Python module | Loaded library | Library SHA-256 |
+|---|---|---|
+| `../ChunkProcessing/bindings/python/chunkprocessing.py` | `/private/tmp/qim-tensor.FY4AAdQk/target/release/libchunkprocessing_ffi.dylib` | `2b955a7595dacaf65a35a5b84edcd345833b15dc45e1b09cd93f3e61549da0cc` |
+| Installed `chunkprocessing/__init__.py` | `/private/tmp/qim-tensor.FY4AAdQk/venv/lib/python3.12/site-packages/chunkprocessing/libchunkprocessing_ffi.dylib` | `692c4a3f77623bd7314a627820edc9ba66309246659250aec85a29e52e7b4387` |
+
+The numerical selection passed 413 tests each in require and auto,
+up from 402. The 11 additional cases cover stale revisions, integer
+convolution ties, tensor destinations and fiber direction. With direct
+SciPy imports blocked in qim3d, 134 checks passed in each mode.
+The installed wheel passed 272 checks including both tensor modules and incompatible
+library tests. A real revision 2 package and a stale ABI 1 override both
+failed before writes in require and fell back correctly in auto.
+
+Compared with qim3d `f0ab585` and the revision 2 wheel, all 48 tensor
+arrays matched byte for byte across four shapes, Float32, Float64 and
+seeded UInt16 inputs, both output forms and signed directions. Native
+field addresses matched the returned arrays. The other 78 baseline
+results also matched. Source and wheel agreed with independent vote
+calculations on 540 median and morphology cases. The same 36 reflected
+cases with oversized footprints on a 2 × 3 × 7 image differed from SciPy
+as in revision 2.
+
+Two single-threaded runs on a 64 × 96 × 128 volume gave the following
+median ranges in milliseconds after two warm-ups and seven timed calls
+per run. Float32 tensors used sampled derivatives at σ = 1 and ρ = 2.
+The UInt16 median reused its destination. Traced peaks exclude returned
+array data and do not measure process RSS.
+
+| Operation | Revision 2 | Revision 4 | Revision 4 peak traced overhead |
+|---|---:|---:|---:|
+| Smallest direction | 287.6–297.1 | 285.3–295.1 | 249 kB |
+| Full basis | 309.3–315.9 | 309.1–313.3 | 250 kB |
+| Seven-vote median | 33.1–33.4 | 31.8–32.8 | 3.2 kB |
 
 #### API revision 2 · 28 December 2026
 
