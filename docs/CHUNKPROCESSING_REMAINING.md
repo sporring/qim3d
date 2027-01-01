@@ -14,8 +14,8 @@ Dask scheduling model. No streaming interface is requested.
 
 ## Public Python interface
 
-The [current development build](CHUNKPROCESSING_WHEEL.md) ships as
-`0.2.0.dev1`. qim3d requires numerical API revision 11 or later and
+The [current PyPI release](CHUNKPROCESSING_WHEEL.md) is
+`0.2.0`. qim3d requires numerical API revision 11 or later and
 delegates native compatibility to `open_backend()`. The temporary
 packed-mask check has been retired. Rust owns view, plane and histogram
 types and SIMD dispatch.
@@ -27,8 +27,8 @@ asset would remove this dependency.
 
 ## Whole-array integration
 
-The [v0.2.0 development checks](CHUNKPROCESSING_WHEEL.md#v020-development-verification)
-cover revision 11 at `7942d17`, also pinned in the manual workflow.
+The [0.2.0 acceptance checks](CHUNKPROCESSING_CANDIDATE_0.2.0.md)
+cover revision 11 at `e3570b9`. The manual workflow uses the released wheels.
 The 3D structure tensor uses
 descending native outputs with reversed eigenpair views to preserve
 ascending order. Rust puts output after workspace. Python retains

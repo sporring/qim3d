@@ -1,7 +1,7 @@
 # ChunkProcessing 0.1.0 Python consumer acceptance
 
-This is the historical acceptance record for the published release. For
-current builds use the [developer installation](CHUNKPROCESSING_WHEEL.md#development-installation).
+This is the historical acceptance record for 0.1.0. For the current release
+use the [public installation](CHUNKPROCESSING_WHEEL.md#public-installation).
 
 ## Public release on PyPI
 

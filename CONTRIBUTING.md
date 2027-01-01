@@ -17,9 +17,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 You may find it helpful to read their [getting started guide](https://docs.astral.sh/uv/getting-started/) if you are not familiar with `uv`.
 
 To run against the optional Rust backend, follow the
-[ChunkProcessing development guide](docs/CHUNKPROCESSING_WHEEL.md).
-The manual workflow pins both native repositories. The local runner uses
-the specified working tree, including uncommitted changes.
+[ChunkProcessing package guide](docs/CHUNKPROCESSING_WHEEL.md).
+The manual Tests workflow uses the locked PyPI wheels. Use the source
+runner only when testing changes in a ChunkProcessing working tree.
 
 ### Task runner: `just`
 

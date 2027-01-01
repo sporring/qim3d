@@ -1,8 +1,8 @@
 # Experimental filter backend contract
 
-## Development contract for the next release
+## ChunkProcessing 0.2.0 contract
 
-Target the ChunkProcessing development build (`0.2.0.dev1`).
+Target the [ChunkProcessing 0.2.0 wheels](CHUNKPROCESSING_WHEEL.md#public-installation).
 Require `getattr(package, "API_REVISION", 0) >= 11` for the
 Python numerical contract. Use `package.open_backend(path)` to select the
 library. ChunkProcessing checks the ABI, minimum native revision and
@@ -97,7 +97,7 @@ pointers, poisoned padding, exact counts, Boolean output, stale adapters
 and post-dispatch errors. Use the existing numerical tolerances for SIMD.
 No platform-specific tuning or Python-side view descriptors are required.
 
-Start with the [developer installation and test instructions](CHUNKPROCESSING_WHEEL.md).
+Start with the [installation and test instructions](CHUNKPROCESSING_WHEEL.md).
 Call `backend = chunkprocessing.open_backend(path)`. For the historical
 signatures below, read `operation(lib, src, ...)` as
 `backend.operation(src, ...)`, including plans and workspace queries.
@@ -817,9 +817,9 @@ default. Set `QIM3D_BACKEND=original` for the control or
 
 ## Packaging
 
-qim3d remains MIT. The optional MPL-2.0 backend currently uses a
-[matched developer build](CHUNKPROCESSING_WHEEL.md). Restore the optional
-extras after verifying a uniquely versioned release.
+qim3d remains MIT. The optional MPL-2.0 backend uses the
+[PyPI wheels](CHUNKPROCESSING_WHEEL.md) through the `chunkprocessing`
+and `chunkprocessing-all` extras.
 No native binaries or upstream implementation ship with qim3d.
 
 Follow ChunkProcessing's release checklist in its README and

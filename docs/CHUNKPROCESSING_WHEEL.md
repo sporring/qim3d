@@ -1,18 +1,71 @@
 # ChunkProcessing Python packages
 
+## Public installation
+
+Use [ChunkProcessing 0.2.0 from PyPI](https://pypi.org/project/chunkprocessing/0.2.0/).
+From the qim3d project root, choose the numerical package alone or include
+the independently discovered TIFF, Zarr and HDF5 packages.
+
+```sh
+python -m pip install ".[chunkprocessing]"
+python -m pip install ".[chunkprocessing-all]"
+```
+
+The complete extra uses `chunkprocessing[tiff,zarr,hdf5]==0.2.0`, which
+pins each format to the same release. For selected formats, install e.g.
+`python -m pip install "chunkprocessing[tiff,zarr]==0.2.0"` alongside qim3d.
+The base installation and `qim3d[all]` remain independent of native wheels.
+
+With uv, include the desired extra when syncing or running from the project.
+For example, to run an existing script with all four packages, use
+
+```sh
+uv run --locked --no-default-groups --extra chunkprocessing-all python my_script.py
+```
+
+Leave `PYTHONPATH` and all `CHUNKPROCESSING*_LIB` overrides unset and
+restart Python after switching from a source build. The default `auto`
+mode discovers the bundled libraries. Set `QIM3D_BACKEND=original` for a
+control or `require` for strict numerical checks. The numerical binding
+requires API revision 11 or later and validates its native library on open.
+
+### Test the released wheels
+
+The manual Tests workflow runs the following selection after ordinary tests.
+
+```sh
+QIM3D_TEST_NATIVE=1 QIM3D_TEST_WHEEL=1 QIM3D_TEST_TIFF=1 QIM3D_TEST_ZARR=1 QIM3D_TEST_HDF5=1 \
+    uv run --locked --no-default-groups --group test --extra chunkprocessing-all \
+    python -m pytest tests/test_chunkprocessing_wheel.py tests/filters tests/morphology \
+    tests/io tests/operations tests/processing/test_translation.py \
+    tests/processing/test_chunkprocessing_analysis.py tests/processing/test_structure_tensor.py \
+    tests/processing/test_local_thickness.py tests/segmentation/test_segmentation.py
+```
+
+### PyPI verification · 1 January 2027
+
+All 16 wheel hashes in `uv.lock` matched the GitHub Actions manifest at
+`e3570b9`. On macOS ARM64 with Python 3.12.16 and NumPy 2.5.5, the four
+installed packages and their loaded native libraries matched the wheels
+downloaded by pip. The numerical library reported API revision 11 and ABI 3.
+The workflow selection passed 610 tests locally. The separate required-native
+numerical selection passed 448 tests. Neither run had failures or skips.
+In a second environment, pip installed only the core for `chunkprocessing`
+and added the three formats for `chunkprocessing-all`.
+See the [0.2.0 candidate acceptance report](CHUNKPROCESSING_CANDIDATE_0.2.0.md)
+for the macOS ARM64 payload hashes, test baseline and performance measurements.
+
 ## Development installation
 
-Use a ChunkProcessing development build with Python numerical API
-revision 11 or later. The version `0.2.0.dev1` also covers incompatible
-earlier builds. The binding validates its own native library on open.
-The current test target is [`7942d17`](https://github.com/sporring/ChunkProcessing/tree/7942d177ed22b37108e43fc3a94e5846b8cb9742).
+Use these alternatives only to test unreleased changes. Keep the Python
+binding and native library from the same build.
 
 ### Run from source
 
 Use stable Rust with Cargo and a supported Python environment. Keep
 ChunkProcessing beside qim3d or pass `--source /path/to/ChunkProcessing`.
 For `--storage`, place [geotiff-rust `39e1615`](https://github.com/sporring/geotiff-rust/tree/39e1615f2f94d68b27ccc6f69615943907a38ee5)
-beside ChunkProcessing. The manual Tests workflow pins these same sources.
+beside ChunkProcessing.
 
 ```sh
 # Run your script against the developer numerical library.
@@ -370,7 +423,7 @@ is pending.
 
 ## Pre-release verification history
 
-The [current contract](CHUNKPROCESSING.md#development-contract-for-the-next-release)
+The [current contract](CHUNKPROCESSING.md#chunkprocessing-020-contract)
 supersedes the older adapter descriptions below. The remaining sections
 record the 0.1.0 trials and their original commands for reproducibility.
 
